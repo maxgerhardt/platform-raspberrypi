@@ -332,9 +332,7 @@ env.Append(
     #    os.path.join(FRAMEWORK_DIR, "variants", board.get("build.variant"), "libs")
     ],
 
-    LINKFLAGS=[
-        "$BUILD_DIR/boot2.S"
-    ],
+    # boot2.S is added to LINKFLAGS below, unless it's a no_flash binary
     #LIBSOURCE_DIRS=[os.path.join(FRAMEWORK_DIR, "libraries")],
     #LIBS=["mbed"]
 )
@@ -374,6 +372,64 @@ if not "PIO_NO_BINARY_INFO" in cpp_defines:
 
 if not "PIO_USE_DEFAULT_PAGE_SIZE" in cpp_defines:
     env.Append(LINKFLAGS=["-Wl,-z,max-page-size=4096"])
+
+# Binary type (CMake: PICO_DEFAULT_BINARY_TYPE / pico_set_binary_type): which memmap_<type>.ld is linked.
+#   default     - runs from flash (XIP)
+#   copy_to_ram - stored in flash, copied to RAM at boot and run from there
+#   no_flash    - RAM only, loaded by picotool / UF2 / debugger, nothing in flash, no boot2
+#   blocked_ram - RP2040 only: like default, but with the non-striped SRAM alias
+#   xip_ram     - RP2350 only: like no_flash, but in the XIP cache used as RAM
+BINARY_TYPES = {
+    "default": ("rp2040", "rp2350"),
+    "copy_to_ram": ("rp2040", "rp2350"),
+    "no_flash": ("rp2040", "rp2350"),
+    "blocked_ram": ("rp2040",),
+    "xip_ram": ("rp2350",),
+}
+# The legacy CMake options PICO_NO_FLASH, PICO_COPY_TO_RAM and PICO_USE_BLOCKED_RAM can be given as -D flags too.
+legacy_binary_type = [t for t, d in (("no_flash", "PICO_NO_FLASH"), ("copy_to_ram", "PICO_COPY_TO_RAM"),
+                                     ("blocked_ram", "PICO_USE_BLOCKED_RAM"))
+                      if get_define_value(d, "0") not in ("0", "")]
+binary_type = str(board.get("build.picosdk.binary_type", "")).strip().lower()
+if len(legacy_binary_type) > 1 or (legacy_binary_type and binary_type and legacy_binary_type[0] != binary_type):
+    sys.stderr.write("Error: conflicting binary types: board_build.picosdk.binary_type = %s, -D %s\n" % (
+        binary_type or "(not set)", ", ".join(legacy_binary_type)))
+    env.Exit(1)
+binary_type = binary_type or (legacy_binary_type[0] if legacy_binary_type else "default")
+if binary_type not in BINARY_TYPES:
+    sys.stderr.write("Error: unknown board_build.picosdk.binary_type = %s, use one of %s\n" % (
+        binary_type, ", ".join(BINARY_TYPES)))
+    env.Exit(1)
+if mcu not in BINARY_TYPES[binary_type]:
+    sys.stderr.write("Error: board_build.picosdk.binary_type = %s is not supported on %s\n" % (
+        binary_type, mcu.upper()))
+    env.Exit(1)
+is_no_flash = binary_type in ("no_flash", "xip_ram")
+# remove the legacy defines (if given), the builder sets all of them like pico_standard_link does
+env["CPPDEFINES"] = [d for d in env["CPPDEFINES"] if not (
+    (isinstance(d, (tuple, list)) and d[0] in ("PICO_NO_FLASH", "PICO_COPY_TO_RAM", "PICO_USE_BLOCKED_RAM"))
+    or d in ("PICO_NO_FLASH", "PICO_COPY_TO_RAM", "PICO_USE_BLOCKED_RAM"))]
+flags += [
+    ("PICO_NO_FLASH", int(is_no_flash)),
+    ("PICO_USE_BLOCKED_RAM", int(binary_type == "blocked_ram")),
+    ("PICO_COPY_TO_RAM", int(binary_type == "copy_to_ram")),
+    ("PICO_XIP_RAM", int(binary_type == "xip_ram")),
+]
+if binary_type != "default":
+    print("Binary type: %s" % binary_type)
+# for main.py: no_flash binaries are started differently by debug probe uploads
+env.Replace(PICOSDK_BINARY_TYPE=binary_type)
+# size report: what is stored in flash, and what occupies RAM
+if binary_type == "copy_to_ram":
+    env.Replace(
+        SIZEPROGREGEXP=r"^(?:\.boot2|\.flashtext|\.text|\.rodata|\.data|\.ARM.exidx|\.binary_info)\s+(\d+).*",
+        SIZEDATAREGEXP=r"^(?:\.ram_vector_table|\.text|\.rodata|\.data|\.ARM.exidx|\.bss|\.uninitialized_data)\s+(\d+).*",
+    )
+elif is_no_flash:
+    env.Replace(
+        SIZEPROGREGEXP=r"^(?!)",  # nothing in flash
+        SIZEDATAREGEXP=r"^(?:\.text|\.rodata|\.data|\.ARM.exidx|\.binary_info|\.bss|\.uninitialized_data)\s+(\d+).*",
+    )
 
 timeout = get_define_value("PIO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS", 0)
 flags.append(("PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS", timeout))
@@ -829,7 +885,8 @@ def get_psram_region_size():
     env.Append(CPPDEFINES=[("PICO_PSRAM_SIZE_BYTES", str(size))])
     return size
 
-# configure linker script (memmap_default)
+# configure linker script: memmap_<binary type>.ld, or the project's own board_build.ldscript
+custom_ldscript = board.get("build.ldscript", "")
 # this will want a file called pico_flash_region.ld:
 flash_region = "FLASH(rx) : ORIGIN = 0x10000000, LENGTH = %s\n" % str(board.get("upload.maximum_size"))
 Path(join(genned_dir, "pico_flash_region.ld")).write_text(flash_region)
@@ -850,15 +907,26 @@ if isfile(new_memmap):
         join(FRAMEWORK_DIR, "src", mcu, "pico_platform", "script_include"),
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_standard_link", "script_include"),
     ])
-    # CMake passes default_locations.ld as an extra --script before the memmap. PlatformIO always puts
-    # -T <LDSCRIPT_PATH> first, so use a wrapper script that includes both in the right order.
-    Path(join(genned_dir, "memmap_default_pio.ld")).write_text(
-        "/* Generated by PlatformIO */\nINCLUDE \"default_locations.ld\"\nINCLUDE \"memmap_default.ld\"\n"
-    )
     env.Prepend(LIBPATH=[join(FRAMEWORK_DIR, "src", mcu, "pico_platform")])
-    env.Replace(LDSCRIPT_PATH=join(genned_dir, "memmap_default_pio.ld"))
+    if custom_ldscript:
+        # The project's own script (CMake: pico_set_linker_script). To build on the SDK's fragments, it
+        # starts with INCLUDE "default_locations.ld" and then e.g. INCLUDE "memmap_default.incl".
+        print("Linker script: %s" % custom_ldscript)
+    else:
+        # CMake passes default_locations.ld as an extra --script before the memmap. PlatformIO always puts
+        # -T <LDSCRIPT_PATH> first, so use a wrapper script that includes both in the right order.
+        Path(join(genned_dir, "memmap_pio.ld")).write_text(
+            "/* Generated by PlatformIO */\nINCLUDE \"default_locations.ld\"\nINCLUDE \"memmap_%s.ld\"\n" % binary_type
+        )
+        env.Replace(LDSCRIPT_PATH=join(genned_dir, "memmap_pio.ld"))
+elif custom_ldscript:
+    print("Linker script: %s" % custom_ldscript)
 else:
-    env.Replace(LDSCRIPT_PATH=join(FRAMEWORK_DIR, "src", "rp2_common", "pico_crt0", mcu, "memmap_default.ld"))
+    old_memmap = join(FRAMEWORK_DIR, "src", "rp2_common", "pico_crt0", mcu, "memmap_%s.ld" % binary_type)
+    if not isfile(old_memmap):
+        sys.stderr.write("Error: binary type %s is not supported by this SDK version\n" % binary_type)
+        env.Exit(1)
+    env.Replace(LDSCRIPT_PATH=old_memmap)
 
 # build base files
 # system_RP2040.c
@@ -866,71 +934,78 @@ else:
 #     join("$BUILD_DIR", "PicoSDK"),
 #     join(FRAMEWORK_DIR, "src", "rp2_common", "cmsis", "stub", "CMSIS", "Device", "RP2040", "Source")
 # )
-pad_script = join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "pad_checksum")
-pad_args = ["-s 0xffffffff"]
-if is_rp2350:
-    if isfile(join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "pad")):
-        # SDK >= 2.3.0: RP2350 boot2 is only padded, not checksummed; no seed or arch arguments.
-        pad_script = join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "pad")
-        pad_args = []
-    else:
-        pad_args.append("-a riscv" if is_riscv else "-a arm")
-# the RP2040 version of pad_checksum doesn't take an "-a" argument at all.
+def build_boot2():
+    # boot2 (flash second stage bootloader), linked into flash binaries like bs2_default in CMake
+    pad_script = join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "pad_checksum")
+    pad_args = ["-s 0xffffffff"]
+    if is_rp2350:
+        if isfile(join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "pad")):
+            # SDK >= 2.3.0: RP2350 boot2 is only padded, not checksummed; no seed or arch arguments.
+            pad_script = join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "pad")
+            pad_args = []
+        else:
+            pad_args.append("-a riscv" if is_riscv else "-a arm")
+    # the RP2040 version of pad_checksum doesn't take an "-a" argument at all.
 
-current_defines = []
-for x in env["CPPDEFINES"]:
-    # boot2 is standalone code (its own target in CMake): no RTOS adapter header for it
-    if isinstance(x, tuple) and x[0] == "PICO_CONFIG_RTOS_ADAPTER_HEADER":
-        continue
-    # can be a tuple (key, value) or just a key
-    if isinstance(x, tuple):
-        current_defines.append(f"-D{x[0]}={str(x[1])}")
-    else:
-        current_defines.append(f"-D{x}")
-gen_boot2_cmd = env.Command(
-    join("$BUILD_DIR", "boot2.S"),  # $TARGET
-    join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "compile_time_choice.S"),  # $SOURCE
-    env.VerboseAction(" ".join([
-        "$CC",
-        "$ASPPFLAGS",
-        #"$ASFLAGS",
-        #"$CCFLAGS",
-    ] 
-    + current_defines
-    + [
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "asminclude"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "common", "pico_base_headers", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "generated"),
-        "-I", "$PROJECT_BUILD_DIR/$PIOENV/generated",
-        "-I\"%s\"" % join(rp2_variant_dir, "pico_platform", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_compiler", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "hardware_hazard3", "include"),
-        "-I\"%s\"" % join(rp2_variant_dir, "hardware_regs", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_common", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_sections", "include"),
-        "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_panic", "include"),
-        "-o",
-        join("$BUILD_DIR", "boot2.elf"),
-        "-nostdlib",
-        "--specs=nosys.specs",
-        "-nostartfiles",
-        "-Wl,-T,\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "boot_stage2.ld"),
-        "$SOURCE"
-    ] + [ " && "] + [
-        "$OBJCOPY",
-        "-Obinary",
-        join("$BUILD_DIR", "boot2.elf"),
-        join("$BUILD_DIR", "boot2.bin")
-    ] + [ " && "] + [
-        "$PYTHONEXE",
-        "\"%s\"" % pad_script,
-    ] + pad_args + [
-        join("$BUILD_DIR", "boot2.bin"),
-        join("$BUILD_DIR", "boot2.S"),
-    ]), "Generating boot2 $BUILD_DIR/boot2.S")
-)
-env.Depends("$BUILD_DIR/${PROGNAME}.elf", gen_boot2_cmd)
+    current_defines = []
+    for x in env["CPPDEFINES"]:
+        # boot2 is standalone code (its own target in CMake): no RTOS adapter header for it
+        if isinstance(x, tuple) and x[0] == "PICO_CONFIG_RTOS_ADAPTER_HEADER":
+            continue
+        # can be a tuple (key, value) or just a key
+        if isinstance(x, tuple):
+            current_defines.append(f"-D{x[0]}={str(x[1])}")
+        else:
+            current_defines.append(f"-D{x}")
+    gen_boot2_cmd = env.Command(
+        join("$BUILD_DIR", "boot2.S"),  # $TARGET
+        join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "compile_time_choice.S"),  # $SOURCE
+        env.VerboseAction(" ".join([
+            "$CC",
+            "$ASPPFLAGS",
+            #"$ASFLAGS",
+            #"$CCFLAGS",
+        ] 
+        + current_defines
+        + [
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "asminclude"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "common", "pico_base_headers", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "generated"),
+            "-I", "$PROJECT_BUILD_DIR/$PIOENV/generated",
+            "-I\"%s\"" % join(rp2_variant_dir, "pico_platform", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_compiler", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "hardware_hazard3", "include"),
+            "-I\"%s\"" % join(rp2_variant_dir, "hardware_regs", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_common", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_sections", "include"),
+            "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "rp2_common", "pico_platform_panic", "include"),
+            "-o",
+            join("$BUILD_DIR", "boot2.elf"),
+            "-nostdlib",
+            "--specs=nosys.specs",
+            "-nostartfiles",
+            "-Wl,-T,\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "boot_stage2.ld"),
+            "$SOURCE"
+        ] + [ " && "] + [
+            "$OBJCOPY",
+            "-Obinary",
+            join("$BUILD_DIR", "boot2.elf"),
+            join("$BUILD_DIR", "boot2.bin")
+        ] + [ " && "] + [
+            "$PYTHONEXE",
+            "\"%s\"" % pad_script,
+        ] + pad_args + [
+            join("$BUILD_DIR", "boot2.bin"),
+            join("$BUILD_DIR", "boot2.S"),
+        ]), "Generating boot2 $BUILD_DIR/boot2.S")
+    )
+    env.Depends("$BUILD_DIR/${PROGNAME}.elf", gen_boot2_cmd)
+    env.Append(LINKFLAGS=["$BUILD_DIR/boot2.S"])
+
+
+if not is_no_flash:
+    build_boot2()
 
 # default compontents
 default_common_rp2_components = [
@@ -1159,8 +1234,18 @@ if printf_impl == "pico":
     )
 elif printf_impl == "compiler":
     env.Append(CPPDEFINES=[("LIB_PICO_PRINTF_COMPILER", 1)])
+elif printf_impl == "none":
+    # pico_printf_none: no printf code at all, calling a printf function panics. puts() etc. still work.
+    default_common_rp2_components.append(("pico_printf", "-<*> +<printf_none.S>"))
+    env.Append(
+        CPPDEFINES=[("LIB_PICO_PRINTF_NONE", 1)],
+        LINKFLAGS=["-Wl,--wrap=%s" % f for f in (
+            "sprintf", "snprintf", "vsnprintf", "printf",         # pico_printf_none
+            "vprintf", "puts", "putchar", "getchar",              # pico_stdio
+        )]
+    )
 else:
-    sys.stderr.write("Unsupported PIO_DEFAULT_PRINTF_IMPL '%s' (supported: pico, compiler)\n" % printf_impl)
+    sys.stderr.write("Unsupported PIO_DEFAULT_PRINTF_IMPL '%s' (supported: pico, compiler, none)\n" % printf_impl)
     env.Exit(-1)
 
 # SDK >= 2.3.0: pico_runtime links pico_thread_local (default implementation: per_thread)
