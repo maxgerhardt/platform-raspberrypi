@@ -1,6 +1,7 @@
 from os.path import isdir, isfile, join
 from os import makedirs
 from pathlib import Path
+import re
 import sys
 from SCons.Script import DefaultEnvironment
 
@@ -662,6 +663,36 @@ build_mbedtls()
 env.Append(CPPDEFINES=flags)
 
 
+def parse_size(expr, origin):
+    # same format as the filesystem size: <number>[B|K|KB|M|MB], case-insensitive, e.g. 8388608, 8M, 0.5MB
+    m = re.fullmatch(r"((?:[0-9]*[.])?[0-9]+)(b|k|kb|m|mb)?", str(expr).strip(), re.IGNORECASE)
+    if not m:
+        sys.stderr.write("Could not parse PSRAM size '%s' (from %s), expected e.g. 8388608, 8M or 8192K\n" % (expr, origin))
+        env.Exit(-1)
+    factor = {"": 1, "b": 1, "k": 1024, "kb": 1024, "m": 1024 * 1024, "mb": 1024 * 1024}[(m.group(2) or "").lower()]
+    return int(float(m.group(1)) * factor)
+
+def get_psram_region_size():
+    # Size of the linker's PSRAM region (CMake: PICO_PSRAM_SIZE_BYTES, 0 = no region).
+    # 1. -D PICO_PSRAM_SIZE_BYTES=<bytes>, like pico_override_psram_size() in CMake
+    value = get_define_value("PICO_PSRAM_SIZE_BYTES")
+    if value is not None:
+        return parse_size(value, "PICO_PSRAM_SIZE_BYTES")
+    # 2. the board's upload.psram_length (board JSON, or board_upload.psram_length in the platformio.ini).
+    #    Only if the SDK board header tells the SDK how to start the PSRAM (chip select pin, or auto-detection);
+    #    otherwise variables placed in PSRAM would fault on first access.
+    size = parse_size(board.get("upload.psram_length", "0"), "upload.psram_length")
+    if not size:
+        return 0
+    header = Path(join(FRAMEWORK_DIR, "src", "boards", "include", "boards", rp2_board_header)).read_text(errors="replace")
+    if not re.search(r"\bPICO_PSRAM_CS_PIN\b|\bPICO_AUTO_DETECT_PSRAM\w*", header + " " + " ".join(str(d) for d in cpp_defines)):
+        print("[WARN] board has %d kB PSRAM, but board header %s doesn't define PICO_PSRAM_CS_PIN; no PSRAM region. "
+              "Add e.g. -D PICO_PSRAM_CS_PIN=47 to the build_flags to use it." % (size // 1024, rp2_board_header))
+        return 0
+    # PICO_PSRAM_SIZE_BYTES also tells the SDK the size (board headers only set it if not already defined)
+    env.Append(CPPDEFINES=[("PICO_PSRAM_SIZE_BYTES", str(size))])
+    return size
+
 # configure linker script (memmap_default)
 # this will want a file called pico_flash_region.ld:
 flash_region = "FLASH(rx) : ORIGIN = 0x10000000, LENGTH = %s\n" % str(board.get("upload.maximum_size"))
@@ -671,8 +702,12 @@ Path(join(genned_dir, "pico_flash_region.ld")).write_text(flash_region)
 # INCLUDE'd fragments, found via the linker search path. Older SDKs have a monolithic script in pico_crt0.
 new_memmap = join(FRAMEWORK_DIR, "src", mcu, "pico_platform", "memmap_default.ld")
 if isfile(new_memmap):
-    # pico_standard_link generates this one too; like there, no PSRAM region by default (PICO_PSRAM_SIZE_BYTES unset).
-    Path(join(genned_dir, "pico_psram_region.ld")).write_text("PSRAM(rwx) : ORIGIN = 0x11000000, LENGTH = 0\n")
+    # pico_standard_link generates this one too, sized by PICO_PSRAM_SIZE_BYTES (0 = no PSRAM region).
+    psram_size = get_psram_region_size() if is_rp2350 else 0
+    if psram_size:
+        print("PSRAM region: %d kB" % (psram_size // 1024))
+    Path(join(genned_dir, "pico_psram_region.ld")).write_text(
+        "PSRAM(rwx) : ORIGIN = 0x11000000, LENGTH = %d\n" % psram_size)
     # Same search order as pico_standard_link: platform fragments first (they override the common ones),
     # then the common fragments, then the generated region files (already in LIBPATH).
     env.Prepend(LIBPATH=[
