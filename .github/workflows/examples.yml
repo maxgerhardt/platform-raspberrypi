@@ -20,6 +20,14 @@ jobs:
           - "examples/picosdk-blink"
           - "examples/picosdk-pioasm-blink"
           - "examples/picosdk-pioasm-blink-auto"
+          - "examples/picosdk-wifi-scan"
+          - "examples/picosdk-wifi-https"
+          - "examples/picosdk-wifi-httpd"
+          - "examples/picosdk-ble-temp-sensor"
+          - "examples/picosdk-hello-multicore"
+          - "examples/picosdk-freertos-hello"
+          - "examples/picosdk-freertos-wifi-httpd"
+          - "examples/picosdk-psram"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
     steps:

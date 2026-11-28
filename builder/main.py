@@ -281,7 +281,7 @@ def new_check_size(target, source, env):
     if psram_len == 0:
         return
     output = _get_size_output(source)
-    used_psram = _calculate_size(output, r"^(?:\.psram)\s+(\d+).*")
+    used_psram = _calculate_size(output, r"^(?:\.psram\w*)\s+(\d+).*")
     print("PSRAM: " + _format_available_bytes(used_psram, psram_len))
 env.CheckUploadSize = new_check_size
 
