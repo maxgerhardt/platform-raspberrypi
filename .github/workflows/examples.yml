@@ -26,6 +26,7 @@ jobs:
           - "examples/picosdk-ble-temp-sensor"
           - "examples/picosdk-hello-multicore"
           - "examples/picosdk-freertos-hello"
+          - "examples/picosdk-freertos-wifi-httpd"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
     steps:
