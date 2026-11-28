@@ -27,6 +27,7 @@ jobs:
           - "examples/picosdk-hello-multicore"
           - "examples/picosdk-freertos-hello"
           - "examples/picosdk-freertos-wifi-httpd"
+          - "examples/picosdk-psram"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
     steps:
