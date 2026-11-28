@@ -72,7 +72,7 @@ SDK's optimized implementation, using the bootrom, hardware divider or coprocess
 | `-D PIO_DEFAULT_INT64_OPS_IMPL=<impl>` | `pico` (default), `compiler` |
 | `-D PIO_DEFAULT_BIT_OPS_IMPL=<impl>` | `pico` (default), `compiler` |
 | `-D PIO_DEFAULT_MEM_OPS_IMPL=<impl>` | `pico` (default), `compiler` |
-| `-D PIO_DEFAULT_PRINTF_IMPL=<impl>` | `pico` (default: the SDK's `printf`, with `%f`), `compiler` (the C library's, newlib-nano without `%f`) |
+| `-D PIO_DEFAULT_PRINTF_IMPL=<impl>` | `pico` (default: the SDK's `printf`, with `%f`), `compiler` (the C library's, newlib-nano without `%f`), `none` (no `printf` code; calling it panics) |
 
 `compiler` uses libgcc / the C library, and `none` makes any use of the functions a link error.
 
@@ -84,6 +84,27 @@ SDK's optimized implementation, using the bootrom, hardware divider or coprocess
 | `-D PIO_NO_PICO_MALLOC` | Don't wrap `malloc`/`calloc`/`realloc`/`free` with `pico_malloc`. They are then not safe to use from both cores. |
 | `-D PICO_PSRAM_SIZE_BYTES=<bytes>` | Size of the PSRAM linker region (for `__in_psram` / `__uninitialized_psram`), like `pico_override_psram_size()`. |
 | `board_upload.psram_length = <bytes>` | The same, as a board option. By default the board's value is used (e.g. 8 MB on the Pimoroni Pico Plus 2 (W)), but only if the SDK board header defines `PICO_PSRAM_CS_PIN` or PSRAM auto-detection; otherwise the region is 0 bytes. See `picosdk-psram`. |
+
+## Memory layout (binary type)
+
+| Option | Effect |
+|---|---|
+| `board_build.picosdk.binary_type = <type>` | Selects the SDK linker script `memmap_<type>.ld`, like `pico_set_binary_type()`. See `picosdk-binary-type`. |
+| `board_build.ldscript = <file>.ld` | Use your own linker script (relative to the project), like `pico_set_linker_script()`. To build on the SDK's fragments, start it with `INCLUDE "default_locations.ld"`, change e.g. `RAM_LENGTH`, then `INCLUDE "memmap_default.incl"` (or another `memmap_*.incl`). |
+
+| Type | Chip | |
+|---|---|---|
+| `default` | both | Runs from flash (XIP). |
+| `copy_to_ram` | both | Stored in flash, copied to SRAM at boot and run from there. |
+| `no_flash` | both | SRAM only: loaded by picotool, UF2 or a debugger; nothing is written to flash and it's gone after a reset. No boot2. |
+| `blocked_ram` | RP2040 | Like `default`, with SRAM used through the non-striped alias at `0x21000000`. |
+| `xip_ram` | RP2350 | Like `no_flash`, but in the 16 kB XIP cache used as RAM (12 kB after the stacks): only for very small programs, e.g. with `-D PIO_STDIO_NONE -D PIO_DEFAULT_PRINTF_IMPL=none -D PICO_HEAP_SIZE=0x200`. |
+
+The builder sets `PICO_NO_FLASH`, `PICO_COPY_TO_RAM`, `PICO_USE_BLOCKED_RAM` and `PICO_XIP_RAM` to match; the
+CMake-style `-D PICO_NO_FLASH=1`, `-D PICO_COPY_TO_RAM=1` and `-D PICO_USE_BLOCKED_RAM=1` select the type too.
+`no_flash` and `xip_ram` binaries are uploaded with `upload_protocol = picotool` (default) or `mbed` (UF2 copy); the
+debug probe protocols reset the chip after loading and can't start them, use `pio debug` instead.
+With `no_flash` on RP2040 the SDK doesn't read the flash's unique ID, so the USB serial number is `EEEEEEEEEEEEEEEE`.
 
 ## Board
 
