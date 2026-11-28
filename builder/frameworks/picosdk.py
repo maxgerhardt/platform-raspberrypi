@@ -520,6 +520,34 @@ def build_btstack():
     )
     compile_gatt_files()
 
+def build_httpd_content():
+    # Equivalent of pico_set_lwip_httpd_content(): board_build.picosdk.httpd_content = <folder> compiles all
+    # files in that folder (relative to the project folder) into "pico_fsdata.inc" for lwIP's httpd,
+    # used with #define HTTPD_FSDATA_FILE "pico_fsdata.inc" in lwipopts.h.
+    content = board.get("build.picosdk.httpd_content", "")
+    if not content:
+        return
+    content_dir = Path(env.subst("$PROJECT_DIR"), content)
+    if not content_dir.is_dir():
+        sys.stderr.write("board_build.picosdk.httpd_content: folder %s not found\n" % content_dir)
+        env.Exit(-1)
+    # makefsdata.py takes the content root from the first file, so list the top level files first
+    files = sorted((f for f in content_dir.rglob("*") if f.is_file() and not f.name.startswith(".")),
+                   key=lambda f: (len(f.relative_to(content_dir).parts), str(f)))
+    if not files or len(files[0].relative_to(content_dir).parts) != 1:
+        sys.stderr.write("board_build.picosdk.httpd_content: folder %s needs at least one file at its top level\n" % content_dir)
+        env.Exit(-1)
+    tool = join(FRAMEWORK_DIR, "src", "rp2_common", "pico_lwip", "tools", "makefsdata.py")
+    out_dir = env.subst(join("$BUILD_DIR", "httpd_content"))
+    env.Append(CPPPATH=[out_dir])
+    return env.Command(
+        join(out_dir, "pico_fsdata.inc"),
+        [str(f) for f in files] + [tool],
+        env.VerboseAction(
+            '"$PYTHONEXE" "%s" -i %s -o "$TARGET"' % (tool, " ".join('"%s"' % f for f in files)),
+            "Generating httpd content $TARGET")
+    )
+
 def build_cyw43_arch():
     # not needed for non-CYW43 boards
     if not is_cyw43_board:
@@ -541,20 +569,25 @@ def build_cyw43_arch():
         "$PROJECT_INCLUDE_DIR",
         # fallback lwipopts.h if the project doesn't provide one
         join(FRAMEWORK_DIR, "lib", "btstack", "platform", "lwip", "port")
-    ], CPPDEFINES=[
-        ("PICO_CYW43_ARCH_THREADSAFE_BACKGROUND", "1"),
     ])
+    # pico_cyw43_arch_(lwip_)threadsafe_background is the default. -D PICO_CYW43_ARCH_POLL=1 selects
+    # pico_cyw43_arch_(lwip_)poll instead: no interrupts / background work, the program calls cyw43_arch_poll().
+    if get_define_value("PICO_CYW43_ARCH_POLL", "0") not in ("0", ""):
+        arch_impl = "poll"
+    else:
+        arch_impl = "threadsafe_background"
+        env.Append(CPPDEFINES=[("PICO_CYW43_ARCH_THREADSAFE_BACKGROUND", "1")])
     # build pico_cyw43_arch
     env.BuildSources(
         join("$BUILD_DIR", "PicoSDKCyw43Arch"),
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_cyw43_arch"),
-        "-<*> +<cyw43_arch.c> +<cyw43_arch_threadsafe_background.c>"
+        "-<*> +<cyw43_arch.c> +<cyw43_arch_%s.c>" % arch_impl
     )
     # build rp2_common/pico_async_context
     env.BuildSources(
         join("$BUILD_DIR", "PicoSDKAsyncContext"),
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_async_context"),
-        "-<*> +<async_context_base.c> +<async_context_threadsafe_background.c>"
+        "-<*> +<async_context_base.c> +<async_context_%s.c>" % arch_impl
     )
     # build pico_cyw43_driver, has .pio file
     comp_build_dir = join("$BUILD_DIR", "PicoSDKPicoCYW43Driver")
@@ -596,6 +629,25 @@ def build_cyw43_arch():
         join(FRAMEWORK_DIR, "lib", "lwip", "src"),
         lwip_src_filter
     )
+
+    # The lwIP apps of pico_lwip_mqtt, _http, _sntp, _mdns, _netbios, _tftp, _smtp and _iperf. They go into
+    # a library, so that only the apps the program actually uses get linked, as if linking that pico_lwip_<app>.
+    # Each needs its options in lwipopts.h (e.g. LWIP_MDNS_RESPONDER, SNTP_SERVER_ADDRESS); an app that is
+    # disabled in lwipopts.h compiles to nothing. The httpd content defaults to lwIP's example fsdata.c,
+    # use -D HTTPD_FSDATA_FILE=\"my_fsdata.c\" (in the project's include/ folder) for your own.
+    # (pico_lwip_snmp is not included; it needs more setup.)
+    lwip_apps_filter = "-<*> +<mqtt/mqtt.c> +<http/altcp_proxyconnect.c> +<http/fs.c> +<http/http_client.c> "         "+<http/httpd.c> +<sntp/sntp.c> +<mdns/*.c> +<netbiosns/netbiosns.c> +<tftp/tftp.c> +<smtp/smtp.c> "         "+<lwiperf/lwiperf.c>"
+    env.Append(CPPPATH=[join(FRAMEWORK_DIR, "lib", "lwip", "src", "apps", "http")])
+    httpd_content = build_httpd_content()
+    lwip_apps = env.BuildLibrary(
+        join("$BUILD_DIR", "LwipApps"),
+        join(FRAMEWORK_DIR, "lib", "lwip", "src", "apps"),
+        lwip_apps_filter
+    )
+    if httpd_content:
+        # fs.c includes it through the HTTPD_FSDATA_FILE macro, which SCons' include scanner can't follow
+        env.Depends(lwip_apps[0].sources, httpd_content)
+    env.Prepend(LIBS=[lwip_apps])
 
 
 def build_mbedtls():
