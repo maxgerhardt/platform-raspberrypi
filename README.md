@@ -49,4 +49,6 @@ board = ...
 
 Please navigate to [documentation](https://docs.platformio.org/page/platforms/raspberrypi.html).
 
+For `framework = picosdk`, the options of the builder (optional libraries like mbedTLS, BTstack and FreeRTOS, WiFi modes, stdio, runtime libraries, PSRAM) are described in [docs/picosdk.md](docs/picosdk.md).
+
 Addtionally see [Arduino-Pico documentation](https://arduino-pico.readthedocs.io/en/latest/platformio.html).

@@ -1,0 +1,102 @@
+# `framework = picosdk` options
+
+The Pico SDK builder (`builder/frameworks/picosdk.py`) builds the SDK libraries that a CMake build links by
+default, plus the optional ones below. Options are set in `platformio.ini`, either as `-D` defines in
+`build_flags` or as `board_build.*` / `board_upload.*` options. The defines are only read by the builder; they
+don't need to appear in your code.
+
+The [examples](../examples) named in the tables show the options in use.
+
+```ini
+[env:pico2w]
+platform = raspberrypi
+framework = picosdk
+board = rpipico2w
+board_build.picosdk.freertos = yes
+build_flags =
+    -D PIO_USE_MBEDTLS
+    -D PIO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=3000
+```
+
+## Optional libraries
+
+| Option | Effect | Example |
+|---|---|---|
+| `-D PIO_USE_MBEDTLS` | Builds mbedTLS and lwIP's TLS layer (`pico_mbedtls`, `pico_lwip_mbedtls`). Configure it with `mbedtls_config.h` in `include/`. | `picosdk-wifi-https` |
+| `-D PIO_USE_BTSTACK_BLE` | Builds BTstack with BLE for the CYW43 chip (`pico_btstack_ble`, `pico_btstack_cyw43`). `.gatt` files in `src/` are compiled to `<name>.h` automatically. Configure it with `btstack_config.h` in `include/`. | `picosdk-ble-temp-sensor` |
+| `board_build.picosdk.freertos = yes` | Builds FreeRTOS SMP with the port for the chip (RP2040, RP2350 Arm, RP2350 RISC-V) and `pico_async_context_freertos`. Needs `FreeRTOSConfig.h` in `include/`. The kernel package `framework-picosdk-freertos` is only downloaded when this is set. | `picosdk-freertos-hello` |
+| `board_build.picosdk.freertos_heap = 4` | FreeRTOS heap: `1` to `5` (`heap_<N>.c`, default `4`), or `static` for no heap and static allocation only (`FreeRTOS-Kernel-Static`). | `picosdk-freertos-hello` |
+| `-D PIO_USE_HARDWARE_EXCEPTION` | RISC-V only: builds `hardware_exception`, which replaces the startup code's exception handler with its own table. It is always built on Arm. | |
+
+The lwIP apps (MQTT, HTTP server and client, SNTP, mDNS, NetBIOS, TFTP, SMTP, iperf) are always available on
+CYW43 boards; the ones the program uses get linked. Each is configured in `lwipopts.h` as usual.
+`pico_lwip_snmp` is not included.
+
+## WiFi (CYW43 boards)
+
+A `lwipopts.h` in `include/` is used for the SDK's and lwIP's sources too, not only for your own code.
+
+| Option | Effect | Example |
+|---|---|---|
+| *(default)* | `pico_cyw43_arch_lwip_threadsafe_background`: lwIP runs in the background from interrupts (`NO_SYS=1`). | `picosdk-wifi-scan` |
+| `-D CYW43_LWIP=0` | `pico_cyw43_arch_none`: WiFi chip driver without lwIP, e.g. for Bluetooth only or just the LED. | `picosdk-ble-temp-sensor` |
+| `-D PICO_CYW43_ARCH_POLL=1` | `pico_cyw43_arch_(lwip_)poll`: nothing runs in the background, the program calls `cyw43_arch_poll()`. | |
+| `-D PICO_CYW43_ARCH_FREERTOS=1` | `pico_cyw43_arch_(lwip_)sys_freertos`: driver and lwIP run in a FreeRTOS task. Needs `board_build.picosdk.freertos = yes`, plus `NO_SYS=0` (and `LWIP_SOCKET=1` for the socket API). | `picosdk-freertos-wifi-httpd` |
+| `board_build.picosdk.httpd_content = <folder>` | Compiles the files in `<folder>` (relative to the project) into `pico_fsdata.inc` for lwIP's httpd, like `pico_set_lwip_httpd_content()`. Use it with `#define HTTPD_FSDATA_FILE "pico_fsdata.inc"` in `lwipopts.h`. | `picosdk-wifi-httpd` |
+
+## stdio
+
+| Option | Effect |
+|---|---|
+| `-D PIO_STDIO_USB` | stdio over USB CDC (`pico_stdio_usb`). This is the default if none of the `PIO_STDIO_*` drivers is given. |
+| `-D PIO_STDIO_UART` | stdio over UART (`pico_stdio_uart`). |
+| `-D PIO_STDIO_SEMIHOSTING` | stdio over the debugger's semihosting (`pico_stdio_semihosting`). |
+| `-D PIO_STDIO_RTT` | stdio over SEGGER RTT (`pico_stdio_rtt`). |
+| `-D PIO_STDIO_NONE` | No stdio driver. |
+| `-D PIO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=<ms>` | With USB stdio, `stdio_init_all()` waits up to `<ms>` for a serial monitor to connect (default 0: no wait). Useful when the program prints right at startup. |
+
+Several drivers can be combined, e.g. `-D PIO_STDIO_USB -D PIO_STDIO_UART`.
+
+## Runtime libraries
+
+These pick the implementation of the libraries `pico_runtime` links in CMake. The default, `pico`, is the
+SDK's optimized implementation, using the bootrom, hardware divider or coprocessors depending on the chip.
+
+| Option | Values |
+|---|---|
+| `-D PIO_DEFAULT_FLOAT_IMPL=<impl>` | `pico` (default), `compiler`, `none` (RP2040 and RISC-V only) |
+| `-D PIO_DEFAULT_DOUBLE_IMPL=<impl>` | `pico` (default; same as `compiler` on RISC-V), `compiler`, `none` |
+| `-D PIO_DEFAULT_DIVIDER_IMPL=<impl>` | `pico` (default), `compiler`, `hardware` (RP2040 only) |
+| `-D PIO_DEFAULT_INT64_OPS_IMPL=<impl>` | `pico` (default), `compiler` |
+| `-D PIO_DEFAULT_BIT_OPS_IMPL=<impl>` | `pico` (default), `compiler` |
+| `-D PIO_DEFAULT_MEM_OPS_IMPL=<impl>` | `pico` (default), `compiler` |
+| `-D PIO_DEFAULT_PRINTF_IMPL=<impl>` | `pico` (default: the SDK's `printf`, with `%f`), `compiler` (the C library's, newlib-nano without `%f`) |
+
+`compiler` uses libgcc / the C library, and `none` makes any use of the functions a link error.
+
+## Multicore and memory
+
+| Option | Effect |
+|---|---|
+| `-D PIO_NO_MULTICORE` | Don't define `LIB_PICO_MULTICORE`; SDK code such as `flash_safe_execute()` then assumes only one core runs. |
+| `-D PIO_NO_PICO_MALLOC` | Don't wrap `malloc`/`calloc`/`realloc`/`free` with `pico_malloc`. They are then not safe to use from both cores. |
+| `-D PICO_PSRAM_SIZE_BYTES=<bytes>` | Size of the PSRAM linker region (for `__in_psram` / `__uninitialized_psram`), like `pico_override_psram_size()`. |
+| `board_upload.psram_length = <bytes>` | The same, as a board option. By default the board's value is used (e.g. 8 MB on the Pimoroni Pico Plus 2 (W)), but only if the SDK board header defines `PICO_PSRAM_CS_PIN` or PSRAM auto-detection; otherwise the region is 0 bytes. See `picosdk-psram`. |
+
+## Board
+
+| Option | Effect |
+|---|---|
+| `board_build.picosdk.board_header = <file>.h` | SDK board header from `src/boards/include/boards` (pin definitions, flash, PSRAM, WiFi chip). By default there is a mapping per board, then a header with the same name as the board or its variant, then `pico.h` / `pico2.h`. |
+| `board_build.mcu = rp2350-riscv` | Build for the RP2350's RISC-V cores instead of Arm. |
+
+## Build details
+
+| Option | Effect |
+|---|---|
+| `-D PIO_NO_BINARY_INFO` | Don't embed binary info (`PICO_BINARY_INFO_ENABLED`), which `picotool info` reads. |
+| `-D PIO_USE_DEFAULT_PAGE_SIZE` | Don't link with `-z max-page-size=4096`. |
+| `board_build.generate_disassembly = yes` | Also write a disassembly listing of the firmware. |
+
+Other SDK `PICO_*` / `LIB_*` defines in `build_flags` are passed to the SDK as usual. The builder doesn't
+override `LIB_*` values you set yourself.
