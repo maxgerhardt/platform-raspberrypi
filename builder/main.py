@@ -691,6 +691,15 @@ elif upload_protocol == "custom":
 if not upload_actions:
     sys.stderr.write("Warning! Unknown upload protocol %s\n" % upload_protocol)
 
+# picosdk no_flash / xip_ram binaries live in RAM only: the debug probe upload commands reset or detach after
+# loading, so the program would never start. picotool (load -x) and UF2 copy start it; `pio debug` works too.
+if (env.get("PICOSDK_BINARY_TYPE") in ("no_flash", "xip_ram") and "upload" in COMMAND_LINE_TARGETS
+        and upload_protocol not in ("picotool", "mbed", "custom")):
+    upload_actions = [env.VerboseAction(lambda target, source, env: (sys.stderr.write(
+        "Error: a %s binary runs from RAM and can't be started with upload_protocol = %s. Use "
+        "upload_protocol = picotool or mbed (UF2), or load it with `pio debug`.\n" % (
+            env["PICOSDK_BINARY_TYPE"], upload_protocol)), 1)[1], "Checking upload protocol")]
+
 def generate_openocd_action(args: list[str], action_name:str):
     openocd_path = join(platform.get_package_dir("tool-openocd-rp2040-earlephilhower") or "", "bin", "openocd")
     cmd = [
