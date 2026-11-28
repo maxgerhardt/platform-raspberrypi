@@ -520,6 +520,71 @@ def build_btstack():
     )
     compile_gatt_files()
 
+def build_freertos():
+    # FreeRTOS, like linking FreeRTOS-Kernel(-Heap<N>|-Static) from the FreeRTOS-Kernel's RP2040 / RP2350 ports
+    # in CMake. Enabled with board_build.picosdk.freertos = yes. The kernel is the framework-picosdk-freertos
+    # package (Raspberry Pi's FreeRTOS-Kernel, which has the RP2350 ports). The project provides FreeRTOSConfig.h
+    # in its include/ folder. board_build.picosdk.freertos_heap selects the heap: 1 to 5 (heap_<N>.c, default 4)
+    # or "static" (FreeRTOS-Kernel-Static: no heap, static allocation, kernel-provided idle/timer task memory).
+    if not use_freertos:
+        return
+    kernel_dir = platform.get_package_dir("framework-picosdk-freertos")
+    if not kernel_dir or not isdir(kernel_dir):
+        sys.stderr.write("FreeRTOS kernel package framework-picosdk-freertos is not installed\n")
+        env.Exit(-1)
+    port = "RP2350_RISC-V" if is_riscv else ("RP2350_ARM_NTZ" if is_rp2350 else "RP2040")
+    # Upstream FreeRTOS has the RP2040 port in portable/ThirdParty/GCC and the RP2350 ports in the
+    # FreeRTOS-Kernel-Community-Supported-Ports submodule; the old raspberrypi/FreeRTOS-Kernel fork has all in GCC.
+    port_dir = next((d for d in (
+        join(kernel_dir, "portable", "ThirdParty", "GCC", port),
+        join(kernel_dir, "portable", "ThirdParty", "Community-Supported-Ports", "GCC", port),
+    ) if isdir(d)), None)
+    if not port_dir:
+        sys.stderr.write("FreeRTOS port %s not found in %s\n" % (port, kernel_dir))
+        env.Exit(-1)
+    port_include = join(port_dir, "non_secure") if port == "RP2350_ARM_NTZ" else join(port_dir, "include")
+    port_sources = {
+        "RP2040": "-<*> +<port.c>",
+        "RP2350_ARM_NTZ": "-<*> +<non_secure/port.c> +<non_secure/portasm.c>",
+        "RP2350_RISC-V": "-<*> +<port.c> +<portASM.S>",
+    }[port]
+    env.AppendUnique(CPPPATH=[join(kernel_dir, "include"), port_include, "$PROJECT_INCLUDE_DIR"])
+    env.Append(CPPDEFINES=[
+        # the SDK includes this header in all its sources (e.g. to make pico_sync and pico_time FreeRTOS aware)
+        ("PICO_CONFIG_RTOS_ADAPTER_HEADER", "freertos_sdk_config.h"),
+        ("LIB_FREERTOS_KERNEL", 1),
+        ("FREE_RTOS_KERNEL_SMP", 1),
+        ("LIB_PICO_ASYNC_CONTEXT_FREERTOS", 1),
+    ])
+    heap = str(board.get("build.picosdk.freertos_heap", "4")).strip().lower()
+    if heap == "static":
+        env.Append(CPPDEFINES=[("configSUPPORT_STATIC_ALLOCATION", 1), ("configKERNEL_PROVIDED_STATIC_MEMORY", 1)])
+        heap_filter = ""
+    elif heap in ("1", "2", "3", "4", "5"):
+        heap_filter = " +<portable/MemMang/heap_%s.c>" % heap
+    else:
+        sys.stderr.write("board_build.picosdk.freertos_heap: unknown value '%s', use 1 to 5 or static\n" % heap)
+        env.Exit(-1)
+    env.BuildSources(
+        join("$BUILD_DIR", "FreeRTOSKernel"),
+        kernel_dir,
+        "-<*> +<croutine.c> +<event_groups.c> +<list.c> +<queue.c> +<stream_buffer.c> +<tasks.c> +<timers.c>"
+        + heap_filter
+    )
+    env.BuildSources(join("$BUILD_DIR", "FreeRTOSPort"), port_dir, port_sources)
+    # pico_async_context_freertos
+    async_context_impls.add("freertos")
+
+def build_async_context():
+    # pico_async_context_base plus the implementations that are used (cyw43_arch, FreeRTOS)
+    if not async_context_impls:
+        return
+    env.BuildSources(
+        join("$BUILD_DIR", "PicoSDKAsyncContext"),
+        join(FRAMEWORK_DIR, "src", "rp2_common", "pico_async_context"),
+        "-<*> +<async_context_base.c> " + " ".join("+<async_context_%s.c>" % i for i in sorted(async_context_impls))
+    )
+
 def build_httpd_content():
     # Equivalent of pico_set_lwip_httpd_content(): board_build.picosdk.httpd_content = <folder> compiles all
     # files in that folder (relative to the project folder) into "pico_fsdata.inc" for lwIP's httpd,
@@ -572,8 +637,18 @@ def build_cyw43_arch():
     ])
     # pico_cyw43_arch_(lwip_)threadsafe_background is the default. -D PICO_CYW43_ARCH_POLL=1 selects
     # pico_cyw43_arch_(lwip_)poll instead: no interrupts / background work, the program calls cyw43_arch_poll().
+    # -D PICO_CYW43_ARCH_FREERTOS=1 selects pico_cyw43_arch_(lwip_)sys_freertos (needs FreeRTOS, see build_freertos()):
+    # the driver and lwIP run in a FreeRTOS task, lwIP with NO_SYS=0 (set it in lwipopts.h).
     if get_define_value("PICO_CYW43_ARCH_POLL", "0") not in ("0", ""):
         arch_impl = "poll"
+    elif get_define_value("PICO_CYW43_ARCH_FREERTOS", "0") not in ("0", ""):
+        if not use_freertos:
+            sys.stderr.write("PICO_CYW43_ARCH_FREERTOS needs FreeRTOS, set board_build.picosdk.freertos = yes\n")
+            env.Exit(-1)
+        arch_impl = "freertos"
+        if use_lwip:
+            # like pico_cyw43_arch_lwip_sys_freertos: lwIP's errno values (sockets API with NO_SYS=0)
+            env.Append(CPPDEFINES=[("LWIP_PROVIDE_ERRNO", 1)])
     else:
         arch_impl = "threadsafe_background"
         env.Append(CPPDEFINES=[("PICO_CYW43_ARCH_THREADSAFE_BACKGROUND", "1")])
@@ -583,12 +658,7 @@ def build_cyw43_arch():
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_cyw43_arch"),
         "-<*> +<cyw43_arch.c> +<cyw43_arch_%s.c>" % arch_impl
     )
-    # build rp2_common/pico_async_context
-    env.BuildSources(
-        join("$BUILD_DIR", "PicoSDKAsyncContext"),
-        join(FRAMEWORK_DIR, "src", "rp2_common", "pico_async_context"),
-        "-<*> +<async_context_base.c> +<async_context_%s.c>" % arch_impl
-    )
+    async_context_impls.add(arch_impl)
     # build pico_cyw43_driver, has .pio file
     comp_build_dir = join("$BUILD_DIR", "PicoSDKPicoCYW43Driver")
     comp_src_dir = join(FRAMEWORK_DIR, "src", "rp2_common", "pico_cyw43_driver")
@@ -615,12 +685,19 @@ def build_cyw43_arch():
     if not use_lwip:
         return
 
-    # build rp2_common / pico_lwip
+    # build rp2_common / pico_lwip: pico_lwip_nosys, or pico_lwip_freertos with lwIP's FreeRTOS sys_arch
     env.BuildSources(
         join("$BUILD_DIR", "PicoSDKLwip"),
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_lwip"),
-        "-<*> +<lwip_nosys.c>"
+        "-<*> +<lwip_freertos.c>" if arch_impl == "freertos" else "-<*> +<lwip_nosys.c>"
     )
+    if arch_impl == "freertos":
+        env.Append(CPPPATH=[join(FRAMEWORK_DIR, "lib", "lwip", "contrib", "ports", "freertos", "include")])
+        env.BuildSources(
+            join("$BUILD_DIR", "LwipContribFreeRTOS"),
+            join(FRAMEWORK_DIR, "lib", "lwip", "contrib", "ports", "freertos"),
+            "-<*> +<sys_arch.c>"
+        )
 
     # build lib/lwip.
     lwip_src_filter = "-<*> +<api> +<core> +<port> +<netif/ethernet.c>"
@@ -636,7 +713,10 @@ def build_cyw43_arch():
     # disabled in lwipopts.h compiles to nothing. The httpd content defaults to lwIP's example fsdata.c,
     # use -D HTTPD_FSDATA_FILE=\"my_fsdata.c\" (in the project's include/ folder) for your own.
     # (pico_lwip_snmp is not included; it needs more setup.)
-    lwip_apps_filter = "-<*> +<mqtt/mqtt.c> +<http/altcp_proxyconnect.c> +<http/fs.c> +<http/http_client.c> "         "+<http/httpd.c> +<sntp/sntp.c> +<mdns/*.c> +<netbiosns/netbiosns.c> +<tftp/tftp.c> +<smtp/smtp.c> "         "+<lwiperf/lwiperf.c>"
+    lwip_apps_filter = " ".join([
+        "-<*>", "+<mqtt/mqtt.c>", "+<http/altcp_proxyconnect.c>", "+<http/fs.c>", "+<http/http_client.c>",
+        "+<http/httpd.c>", "+<sntp/sntp.c>", "+<mdns/*.c>", "+<netbiosns/netbiosns.c>", "+<tftp/tftp.c>",
+        "+<smtp/smtp.c>", "+<lwiperf/lwiperf.c>"])
     env.Append(CPPPATH=[join(FRAMEWORK_DIR, "lib", "lwip", "src", "apps", "http")])
     httpd_content = build_httpd_content()
     lwip_apps = env.BuildLibrary(
@@ -705,7 +785,11 @@ def build_mbedtls():
         )
 
 configure_printf_impl()
+use_freertos = str(board.get("build.picosdk.freertos", "no")).strip().lower() in ("yes", "true", "1", "on")
+async_context_impls = set()
+build_freertos()
 build_cyw43_arch()
+build_async_context()
 build_mbedtls()
 
 # default false, only mentioned here:
@@ -795,6 +879,9 @@ if is_rp2350:
 
 current_defines = []
 for x in env["CPPDEFINES"]:
+    # boot2 is standalone code (its own target in CMake): no RTOS adapter header for it
+    if isinstance(x, tuple) and x[0] == "PICO_CONFIG_RTOS_ADAPTER_HEADER":
+        continue
     # can be a tuple (key, value) or just a key
     if isinstance(x, tuple):
         current_defines.append(f"-D{x[0]}={str(x[1])}")

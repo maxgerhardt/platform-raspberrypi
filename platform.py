@@ -187,6 +187,9 @@ class RaspberrypiPlatform(PlatformBase):
                 self.packages.pop("toolchain-gccarmnoneeabi", None)
             self.packages["tool-pioasm-rp2040-earlephilhower"]["optional"] = False
             self.packages["tool-pioasm-rp2040-earlephilhower"]["version"] = RaspberrypiPlatform.earle_pioasm[sys_type]
+            # FreeRTOS kernel, only if the project enables it (board_build.picosdk.freertos = yes)
+            if "picosdk" in frameworks and str(variables.get("board_build.picosdk.freertos", "no")).strip().lower() in ("yes", "true", "1", "on"):
+                self.packages["framework-picosdk-freertos"]["optional"] = False
             # rest is okay for ARM-based RP2040/RP2350.
         # if we want to build a filesystem, we need the tools.
         if "buildfs" in targets:
