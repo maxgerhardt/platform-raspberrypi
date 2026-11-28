@@ -29,6 +29,8 @@ jobs:
           - "examples/picosdk-freertos-wifi-httpd"
           - "examples/picosdk-psram"
           - "examples/picosdk-binary-type"
+          - "examples/picosdk-usb-device-multi-cdc"
+          - "examples/picosdk-usb-host-cdc-msc-hid"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
     steps:

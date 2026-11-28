@@ -437,36 +437,88 @@ flags.append(("PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS", timeout))
 # default to USB stdio if nothing else defined (or explicitly disabled)
 # (only the stdio selection flags count, not options like PIO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS)
 stdio_select_flags = ("PIO_STDIO_USB", "PIO_STDIO_UART", "PIO_STDIO_SEMIHOSTING", "PIO_STDIO_RTT", "PIO_STDIO_NONE")
+# The program's own TinyUSB device or host (tinyusb_device / tinyusb_host in CMake), with its own tusb_config.h
+use_tinyusb_device = "PIO_USE_TINYUSB_DEVICE" in cpp_defines
+use_tinyusb_host = "PIO_USE_TINYUSB_HOST" in cpp_defines
 if not any(flag in cpp_defines for flag in stdio_select_flags):
-    print("No stdio implementation defined, defaulting to USB.")
-    cpp_defines.append("PIO_STDIO_USB")
+    if use_tinyusb_device or use_tinyusb_host:
+        # USB stdio would need a CDC interface in the program's own USB configuration (or is impossible in
+        # host mode); the program can still enable it with -D PIO_STDIO_USB
+        print("No stdio implementation defined, the program uses TinyUSB itself: defaulting to UART.")
+        cpp_defines.append("PIO_STDIO_UART")
+    else:
+        print("No stdio implementation defined, defaulting to USB.")
+        cpp_defines.append("PIO_STDIO_USB")
+if use_tinyusb_host and "PIO_STDIO_USB" in cpp_defines:
+    sys.stderr.write("Error: PIO_STDIO_USB can't be used with PIO_USE_TINYUSB_HOST (the USB port is the host)\n")
+    env.Exit(1)
+if use_tinyusb_device and use_tinyusb_host:
+    sys.stderr.write("Error: the USB controller is either device (PIO_USE_TINYUSB_DEVICE) "
+                     "or host (PIO_USE_TINYUSB_HOST), not both\n")
+    env.Exit(1)
 
 is_cyw43_board = any(str(flag).startswith("PICO_CYW43_SUPPORTED") for flag in cpp_defines)
 
-# ToDo: this may also be triggered by other functions or configs.
 def build_tinyusb():
-    # setup build to include TinyUSB component
-    env.Append(
-        CPPPATH=[
-            join(FRAMEWORK_DIR, "lib", "tinyusb", "src"),
-        ],
-        CPPDEFINES=[
-            ("CFG_TUSB_DEBUG", 0),
-            ("CFG_TUSB_MCU", "OPT_MCU_RP2040"),
-            ("CFG_TUSB_OS", "OPT_OS_PICO"),
+    # TinyUSB, with the sources of lib/tinyusb/hw/bsp/rp2040/family.cmake:
+    #   tinyusb_device: for pico_stdio_usb, and for the program's own USB device (PIO_USE_TINYUSB_DEVICE)
+    #   tinyusb_host:   for the program's own USB host (PIO_USE_TINYUSB_HOST)
+    #   tinyusb_board:  TinyUSB's board support (bsp/board_api.h: board_init(), board_led_write(), ...), which
+    #                   the TinyUSB and pico-examples USB examples use. Built as a library: only linked if used.
+    tusb_dir = join(FRAMEWORK_DIR, "lib", "tinyusb")
+    defines = [
+        ("CFG_TUSB_MCU", "OPT_MCU_RP2040"),
+        ("CFG_TUSB_OS", "OPT_OS_PICO"),
+    ]
+    if get_define_value("CFG_TUSB_DEBUG") is None:
+        defines.append(("CFG_TUSB_DEBUG", 0))
+    if use_tinyusb_host:
+        defines.append(("RP2040_USB_HOST_MODE", 1))
+    else:
+        defines += [
             ("PICO_RP2040_USB_DEVICE_UFRAME_FIX", 1),
             ("PICO_RP2040_USB_DEVICE_ENUMERATION_FIX", 1),
         ]
-    )
+    env.Append(CPPPATH=[join(tusb_dir, "src"), join(tusb_dir, "hw")], CPPDEFINES=defines)
+    if use_tinyusb_device or use_tinyusb_host:
+        # LIB_TINYUSB_DEVICE / LIB_TINYUSB_HOST make pico_stdio_usb leave TinyUSB to the program (no tusb_init(),
+        # no background task, no descriptors of its own). The program's tusb_config.h (in include/ or src/,
+        # like target_include_directories() in CMake) comes before pico_stdio_usb's.
+        flags.append("LIB_TINYUSB_HOST" if use_tinyusb_host else "LIB_TINYUSB_DEVICE")
+        env.Prepend(CPPPATH=["$PROJECT_INCLUDE_DIR", "$PROJECT_SRC_DIR"])
+
+    src = ["src/tusb.c", "src/common/tusb_fifo.c", "src/portable/raspberrypi/rp2040/rp2040_usb.c"]
+    if use_tinyusb_host:
+        src += [
+            "src/portable/raspberrypi/rp2040/hcd_rp2040.c", "src/host/usbh.c", "src/host/hub.c",
+            "src/class/cdc/cdc_host.c", "src/class/hid/hid_host.c", "src/class/msc/msc_host.c",
+            "src/class/vendor/vendor_host.c",
+        ]
+    else:
+        src += [
+            "src/portable/raspberrypi/rp2040/dcd_rp2040.c", "src/device/usbd.c", "src/device/usbd_control.c",
+            "src/class/audio/audio_device.c", "src/class/cdc/cdc_device.c", "src/class/dfu/dfu_device.c",
+            "src/class/dfu/dfu_rt_device.c", "src/class/hid/hid_device.c", "src/class/midi/midi_device.c",
+            "src/class/msc/msc_device.c", "src/class/net/ecm_rndis_device.c", "src/class/net/ncm_device.c",
+            "src/class/usbtmc/usbtmc_device.c", "src/class/vendor/vendor_device.c",
+            "src/class/video/video_device.c",
+        ]
     env.BuildSources(
-        join("$BUILD_DIR", "PicoSDKTinyUSB"),
-        join(FRAMEWORK_DIR, join(FRAMEWORK_DIR, "lib", "tinyusb", "src")),
-        "+<*> -<portable> +<portable/raspberrypi>"
+        join("$BUILD_DIR", "PicoSDKTinyUSB"), tusb_dir,
+        "-<*> " + " ".join("+<%s>" % f for f in src if isfile(join(tusb_dir, f)))
     )
-    env.BuildSources(
-        join("$BUILD_DIR", "PicoSDKPicoFix"),
-        join(FRAMEWORK_DIR, "src", "rp2_common", "pico_fix")
-    )
+    if not use_tinyusb_host:
+        # pico_fix_rp2040_usb_device_enumeration
+        env.BuildSources(
+            join("$BUILD_DIR", "PicoSDKPicoFix"),
+            join(FRAMEWORK_DIR, "src", "rp2_common", "pico_fix")
+        )
+    if use_tinyusb_device or use_tinyusb_host:
+        env.Append(LIBS=[env.BuildLibrary(
+            join("$BUILD_DIR", "PicoSDKTinyUSBBoard"),
+            join(tusb_dir, "hw", "bsp", "rp2040"),
+            "-<*> +<family.c>"
+        )])
 
 def configure_printf_impl():
     # remap PIO macros to macros used in the SDK
@@ -481,8 +533,8 @@ def configure_printf_impl():
             flags.append(remap_dict[key])
             if "LIB_PICO_STDIO" not in flags:
                 flags.append("LIB_PICO_STDIO")
-    # we definitely need tinyusb for this
-    if "LIB_PICO_STDIO_USB" in flags:
+    # USB stdio needs TinyUSB, and so does a program using TinyUSB itself
+    if "LIB_PICO_STDIO_USB" in flags or use_tinyusb_device or use_tinyusb_host:
         build_tinyusb()
     # in any case, when stdio_usb_descriptors.c is compiled, 
     # it will complain if USBD_MAX_POWER_MA is already defined.
@@ -1304,7 +1356,7 @@ default_common_components = [
 # LIB_<LIBRARY>=1 define. The SDK uses these to detect which other libraries are present, e.g.
 # LIB_PICO_MULTICORE makes flash_safe_execute() pause the other core and pico_malloc take a mutex.
 # Libraries created with NOFLAG in CMake don't get one.
-# Note: LIB_TINYUSB_DEVICE / LIB_TINYUSB_HOST are deliberately not set; they'd compile pico_stdio_usb out.
+# LIB_TINYUSB_DEVICE / LIB_TINYUSB_HOST are only set if the program uses TinyUSB itself (see build_tinyusb()).
 lib_defines_noflag = {"pico_thread_local"}
 # components that don't exist in the installed SDK version (e.g. added in 2.3.0) are skipped
 default_common_rp2_components = [

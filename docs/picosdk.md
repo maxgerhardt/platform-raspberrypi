@@ -26,6 +26,8 @@ build_flags =
 | `-D PIO_USE_BTSTACK_BLE` | Builds BTstack with BLE for the CYW43 chip (`pico_btstack_ble`, `pico_btstack_cyw43`). `.gatt` files in `src/` are compiled to `<name>.h` automatically. Configure it with `btstack_config.h` in `include/`. | `picosdk-ble-temp-sensor` |
 | `board_build.picosdk.freertos = yes` | Builds FreeRTOS SMP with the port for the chip (RP2040, RP2350 Arm, RP2350 RISC-V) and `pico_async_context_freertos`. Needs `FreeRTOSConfig.h` in `include/`. The kernel package `framework-picosdk-freertos` is only downloaded when this is set. | `picosdk-freertos-hello` |
 | `board_build.picosdk.freertos_heap = 4` | FreeRTOS heap: `1` to `5` (`heap_<N>.c`, default `4`), or `static` for no heap and static allocation only (`FreeRTOS-Kernel-Static`). | `picosdk-freertos-hello` |
+| `-D PIO_USE_TINYUSB_DEVICE` | The program's own USB device with TinyUSB (`tinyusb_device`), configured by its `tusb_config.h` (in `include/` or `src/`), with its own descriptors. Also builds TinyUSB's board support (`bsp/board_api.h`, `tinyusb_board`). Without a `PIO_STDIO_*` option, stdio defaults to UART; with `-D PIO_STDIO_USB` it uses the first CDC interface of the program's configuration. Add `-D PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=1` so that `pio run -t upload` can reboot the board into BOOTSEL. | `picosdk-usb-device-multi-cdc` |
+| `-D PIO_USE_TINYUSB_HOST` | USB host with TinyUSB (`tinyusb_host`, CDC, HID, MSC and vendor class drivers), configured by the program's `tusb_config.h`. stdio defaults to UART; USB stdio isn't possible. | `picosdk-usb-host-cdc-msc-hid` |
 | `-D PIO_USE_HARDWARE_EXCEPTION` | RISC-V only: builds `hardware_exception`, which replaces the startup code's exception handler with its own table. It is always built on Arm. | |
 
 The lwIP apps (MQTT, HTTP server and client, SNTP, mDNS, NetBIOS, TFTP, SMTP, iperf) are always available on
@@ -48,7 +50,7 @@ A `lwipopts.h` in `include/` is used for the SDK's and lwIP's sources too, not o
 
 | Option | Effect |
 |---|---|
-| `-D PIO_STDIO_USB` | stdio over USB CDC (`pico_stdio_usb`). This is the default if none of the `PIO_STDIO_*` drivers is given. |
+| `-D PIO_STDIO_USB` | stdio over USB CDC (`pico_stdio_usb`). This is the default if none of the `PIO_STDIO_*` drivers is given (UART if the program uses TinyUSB itself). |
 | `-D PIO_STDIO_UART` | stdio over UART (`pico_stdio_uart`). |
 | `-D PIO_STDIO_SEMIHOSTING` | stdio over the debugger's semihosting (`pico_stdio_semihosting`). |
 | `-D PIO_STDIO_RTT` | stdio over SEGGER RTT (`pico_stdio_rtt`). |
