@@ -128,6 +128,21 @@ RP2350 UF2 files get the absolute block of the RP2350-E10 workaround, like in CM
 `-D PICO_RP2350_A2_SUPPORTED=0` turns off A2 support. Encrypted binaries (`pico_encrypt_binary()`) aren't
 supported: the picotool package (2.0.0) doesn't have the options SDK 2.3 uses for them.
 
+## C++
+
+Like in a CMake build of the SDK, C++ is compiled without exceptions and RTTI by default. The same names as the
+CMake variables turn them on (see `picosdk-cpp-exceptions-rtti`):
+
+| Option | Effect |
+|---|---|
+| `-D PICO_CXX_ENABLE_EXCEPTIONS=1` | `try` / `throw` / `catch`. Links the full newlib and libstdc++ instead of newlib-nano (whose libstdc++ has no exception support). Arm only: on RISC-V a `throw` hangs, with CMake builds of the SDK too. |
+| `-D PICO_CXX_ENABLE_RTTI=1` | `dynamic_cast` and `typeid`. |
+| `-D PICO_CXX_ENABLE_CXA_ATEXIT=1` | Register static destructors with `__cxa_atexit` (by default they're compiled out with `-fno-use-cxa-atexit`, as they'd never run). |
+
+The Arm toolchain for `framework = picosdk` is GCC 14.2 (Arm GNU Toolchain 14.2.Rel1, as in the SDK's VS Code
+extension), RISC-V uses GCC 15.1. Another version can be selected with e.g.
+`platform_packages = toolchain-gccarmnoneeabi@~1.120301.0`.
+
 ## Board
 
 | Option | Effect |
