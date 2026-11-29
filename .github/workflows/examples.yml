@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     # Several examples per job: the packages are downloaded once per job (and cached), and there are fewer jobs
-    # than GitHub runs in parallel (20, of which 5 on macOS). The groups are balanced by their build times.
+    # than GitHub runs in parallel (20, of which 5 on macOS). The groups are balanced by their build times on Windows (the slowest runner).
     strategy:
       fail-fast: false
       matrix:
@@ -21,7 +21,6 @@ jobs:
             save_cache: true
             examples: >-
               examples/arduino-blink
-              examples/arduino-wifi-scan
               examples/arduino-pioasm-blink
               examples/arduino-external-libs
           - name: arduino-2
@@ -31,36 +30,37 @@ jobs:
               examples/arduino-signed-ota
               examples/arduino-littlefs
               examples/arduino-ota
+              examples/arduino-wifi-scan
           - name: picosdk-1
             cache: picosdk
             save_cache: true
             examples: >-
-              examples/mbed-ce-hello-world
-              examples/picosdk-blink
-              examples/picosdk-wifi-httpd
+              examples/picosdk-bt-classic-spp-streamer
+              examples/picosdk-wifi-https
+              examples/picosdk-binary-type
+              examples/picosdk-usb-host-cdc-msc-hid
+              examples/picosdk-partition-table-signing
               examples/picosdk-cpp-exceptions-rtti
-              examples/picosdk-ble-temp-sensor
-              examples/picosdk-pioasm-blink
-              examples/picosdk-usb-msc-host-fatfs
+              examples/picosdk-hello-multicore
           - name: picosdk-2
             cache: picosdk
             examples: >-
-              examples/picosdk-freertos-wifi-httpd
-              examples/picosdk-bt-classic-spp-streamer
-              examples/picosdk-partition-table-signing
-              examples/picosdk-usb-host-cdc-msc-hid
-              examples/picosdk-wifi-https
+              examples/mbed-ce-hello-world
+              examples/picosdk-blink
               examples/picosdk-usb-device-multi-cdc
-              examples/picosdk-usb-dual-hid-keyboard
+              examples/picosdk-wifi-httpd
+              examples/picosdk-wifi-scan
+              examples/picosdk-usb-msc-host-fatfs
+              examples/picosdk-pioasm-blink-auto
           - name: picosdk-3
             cache: picosdk
             examples: >-
+              examples/picosdk-freertos-wifi-httpd
+              examples/picosdk-ble-temp-sensor
               examples/picosdk-freertos-hello
-              examples/picosdk-binary-type
-              examples/picosdk-pioasm-blink-auto
+              examples/picosdk-pioasm-blink
               examples/picosdk-psram
-              examples/picosdk-hello-multicore
-              examples/picosdk-wifi-scan
+              examples/picosdk-usb-dual-hid-keyboard
               examples/picosdk-usb-dual-pio-usb-host
     name: build (${{ matrix.os }}, ${{ matrix.group.name }})
     runs-on: ${{ matrix.os }}
