@@ -484,23 +484,37 @@ def UploadUF2ToDisk(target, source, env):
         "Firmware has been successfully uploaded.\n"
     )
 
+RPI_USB_VID = 0x2E8A  # Raspberry Pi: the SDK's and Arduino-Pico's USB serial, and the bootloader
+
 def TryResetPico(target, source, env):
+    # reboots the board into its UF2 bootloader with a 1200 baud "touch" of its USB serial port
     upload_options = {}
     if "BOARD" in env:
         upload_options = env.BoardConfig().get("upload", {})
-    ports = list_serial_ports()
-    if len(ports) != 0:
-        last_port = ports[-1]["port"]
-        if upload_options.get("use_1200bps_touch", False):
-            env.TouchSerialPort(last_port, 1200)
-            time.sleep(2.0)
+    if not upload_options.get("use_1200bps_touch", False):
+        return
+    if find_rpi_disk(env.subst("$UPLOAD_PORT")) is not None:
+        print("Upload disk already present, not resetting the board.")
+        return
+    ports = list_serial_ports(as_objects=True)
+    # prefer a Raspberry Pi USB serial port; otherwise the last port, as boards with their own USB VID
+    # (e.g. Arduino, Adafruit) can't be told apart from other devices
+    rpi_ports = [p for p in ports if p.vid == RPI_USB_VID]
+    candidates = rpi_ports or ports
+    if not candidates:
+        print("No serial port found to reset the board, continuing (is it already in BOOTSEL mode?)")
+        return
+    port = candidates[-1].device
+    print("Resetting the board through %s (1200 baud)" % port)
+    env.TouchSerialPort(port, 1200)
 
 from platformio.device.list.util import list_logical_devices
 from platformio.device.finder import is_pattern_port
 from fnmatch import fnmatch
 
 def find_rpi_disk(initial_port):
-    msdlabels = ("RPI-RP2")
+    # the UF2 bootloader's drive: "RPI-RP2" (RP2040) or "RP2350", which have an INFO_UF2.TXT
+    msdlabels = ("rpi-rp2", "rp2350")
     item:str
     for item in list_logical_devices():
         if item["path"].startswith("/net"):
@@ -518,14 +532,30 @@ def find_rpi_disk(initial_port):
             return item["path"]
     return None    
 
+UPLOAD_DISK_TIMEOUT_S = 15  # after a reset, the OS can take a few seconds to mount the drive
+
 def AutodetectPicoDisk(target, source, env):
     initial_port = env.subst("$UPLOAD_PORT")
     if initial_port and not is_pattern_port(initial_port):
         print(env.subst("Using manually specified: $UPLOAD_PORT"))
+        # wait until the drive at this path is mounted
+        deadline = time.time() + UPLOAD_DISK_TIMEOUT_S
+        while not isdir(initial_port) and time.time() < deadline:
+            time.sleep(0.5)
+        if not isdir(initial_port):
+            sys.stderr.write("Error: upload disk %s didn't appear within %d s\n" % (initial_port, UPLOAD_DISK_TIMEOUT_S))
+            env.Exit(1)
         return
 
     if upload_protocol == "mbed":
-        env.Replace(UPLOAD_PORT=find_rpi_disk(initial_port))
+        disk = find_rpi_disk(initial_port)
+        deadline = time.time() + UPLOAD_DISK_TIMEOUT_S
+        if disk is None:
+            print("Waiting up to %d s for the upload disk..." % UPLOAD_DISK_TIMEOUT_S)
+        while disk is None and time.time() < deadline:
+            time.sleep(0.5)
+            disk = find_rpi_disk(initial_port)
+        env.Replace(UPLOAD_PORT=disk)
 
     if env.subst("$UPLOAD_PORT"):
         print(env.subst("Auto-detected: $UPLOAD_PORT"))
