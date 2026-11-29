@@ -6,8 +6,9 @@ from SCons.Script import DefaultEnvironment
 
 env = DefaultEnvironment()
 
-PROJECT_SRC_DIR = Path(env['PROJECT_SRC_DIR'])
-LIB_SRC_DIR = Path(env['PROJECT_LIBDEPS_DIR']) / env['PIOENV']
+PROJECT_SRC_DIR = Path(env.subst("$PROJECT_SRC_DIR"))
+PROJECT_LIB_DIR = Path(env.subst("$PROJECT_LIB_DIR"))  # the project's own libraries (lib/)
+LIB_SRC_DIR = Path(env.subst("$PROJECT_LIBDEPS_DIR")) / env['PIOENV']  # lib_deps
 
 # Find the bundled pioasm executable
 pioasm_dir = env.PioPlatform().get_package_dir("tool-pioasm-rp2040-earlephilhower")
@@ -37,5 +38,6 @@ def process_pio_files(src_dir: Path):
 # Process project source files
 process_pio_files(PROJECT_SRC_DIR)
 
-# Process library source files
+# Process library source files: the project's lib/ folder and lib_deps
+process_pio_files(PROJECT_LIB_DIR)
 process_pio_files(LIB_SRC_DIR)
