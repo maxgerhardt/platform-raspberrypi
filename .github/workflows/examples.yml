@@ -1,40 +1,65 @@
 name: Examples
 
-on: [push, pull_request]
+# pushes to branches with a pull request are already built through the pull_request event
+on:
+  push:
+    branches: [develop, master]
+  pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
+    # Several examples per job: the packages are downloaded once per job (and cached), and there are fewer jobs
+    # than GitHub runs in parallel (20, of which 5 on macOS). The groups are balanced by their build times.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        example:
-          - "examples/arduino-blink"
-          - "examples/arduino-pioasm-blink"
-          - "examples/arduino-ethernet-ota"
-          - "examples/arduino-external-libs"
-          - "examples/arduino-littlefs"
-          - "examples/arduino-ota"
-          - "examples/arduino-signed-ota"
-          - "examples/arduino-wifi-scan"
-          - "examples/picosdk-blink"
-          - "examples/picosdk-pioasm-blink"
-          - "examples/picosdk-pioasm-blink-auto"
-          - "examples/picosdk-wifi-scan"
-          - "examples/picosdk-wifi-https"
-          - "examples/picosdk-wifi-httpd"
-          - "examples/picosdk-ble-temp-sensor"
-          - "examples/picosdk-hello-multicore"
-          - "examples/picosdk-freertos-hello"
-          - "examples/picosdk-freertos-wifi-httpd"
-          - "examples/picosdk-psram"
-          - "examples/picosdk-binary-type"
-          - "examples/picosdk-usb-device-multi-cdc"
-          - "examples/picosdk-usb-host-cdc-msc-hid"
-          - "examples/picosdk-bt-classic-spp-streamer"
-          - "examples/picosdk-partition-table-signing"
-          - "examples/picosdk-cpp-exceptions-rtti"
-          - "examples/mbed-ce-hello-world"
+        group:
+          - name: arduino-1
+            cache: arduino
+            save_cache: true
+            examples: >-
+              examples/arduino-blink
+              examples/arduino-wifi-scan
+              examples/arduino-pioasm-blink
+              examples/arduino-external-libs
+          - name: arduino-2
+            cache: arduino
+            examples: >-
+              examples/arduino-ethernet-ota
+              examples/arduino-signed-ota
+              examples/arduino-littlefs
+              examples/arduino-ota
+          - name: picosdk-1
+            cache: picosdk
+            save_cache: true
+            examples: >-
+              examples/mbed-ce-hello-world
+              examples/picosdk-blink
+              examples/picosdk-wifi-httpd
+              examples/picosdk-cpp-exceptions-rtti
+              examples/picosdk-ble-temp-sensor
+              examples/picosdk-pioasm-blink
+          - name: picosdk-2
+            cache: picosdk
+            examples: >-
+              examples/picosdk-freertos-wifi-httpd
+              examples/picosdk-bt-classic-spp-streamer
+              examples/picosdk-partition-table-signing
+              examples/picosdk-usb-host-cdc-msc-hid
+              examples/picosdk-wifi-https
+              examples/picosdk-usb-device-multi-cdc
+          - name: picosdk-3
+            cache: picosdk
+            examples: >-
+              examples/picosdk-freertos-hello
+              examples/picosdk-binary-type
+              examples/picosdk-pioasm-blink-auto
+              examples/picosdk-psram
+              examples/picosdk-hello-multicore
+              examples/picosdk-wifi-scan
+    name: build (${{ matrix.os }}, ${{ matrix.group.name }})
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -50,12 +75,22 @@ jobs:
             git config --system core.longpaths true
           fi
         shell: bash
+      # The toolchains and frameworks, one cache per OS and family (arduino: examples/arduino-*, picosdk:
+      # examples/picosdk-* and examples/mbed-ce-*), as the repository has 10 GB of cache in total.
+      # platform.json and platform.py define the package versions, so a change there starts with a fresh download.
+      - name: Restore PlatformIO packages
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.platformio/packages
+          key: pio-packages-${{ runner.os }}-${{ matrix.group.cache }}-${{ hashFiles('platform.json', 'platform.py') }}
       - name: Install dependencies
         run: |
           pip install -U https://github.com/platformio/platformio/archive/develop.zip
           pio pkg install --global --platform symlink://.
       # OpenSSL needed for signed OTA update example
       - name: Install OpenSSL
+        if: contains(matrix.group.examples, 'arduino-signed-ota')
         run: |
           if [ "$RUNNER_OS" == "Linux" ]; then
             sudo apt-get install -y openssl
@@ -72,6 +107,37 @@ jobs:
             exit 1
           fi
         shell: bash
+      # builds all examples of the group, also after a failure, and lists the failed ones at the end
       - name: Build examples
         run: |
-          pio run -d ${{ matrix.example }}
+          failed=""
+          for example in ${{ matrix.group.examples }}; do
+            echo "::group::$example"
+            pio run -d "$example" || failed="$failed $example"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            for example in $failed; do echo "::error::$example failed"; done
+            exit 1
+          fi
+        shell: bash
+      # One group per family saves the cache, after installing the packages of all examples of the family
+      # (without building them), so that the cache has what the other groups of the family need too.
+      - name: Install the packages of all examples of the family
+        if: ${{ !cancelled() && matrix.group.save_cache && steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          if [ "${{ matrix.group.cache }}" == "arduino" ]; then
+            examples="examples/arduino-*"
+          else
+            examples="examples/picosdk-* examples/mbed-ce-*"
+          fi
+          for example in $examples; do
+            pio pkg install -d "$example"
+          done
+        shell: bash
+      - name: Save PlatformIO packages
+        if: ${{ !cancelled() && matrix.group.save_cache && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.platformio/packages
+          key: ${{ steps.cache.outputs.cache-primary-key }}
