@@ -106,6 +106,28 @@ CMake-style `-D PICO_NO_FLASH=1`, `-D PICO_COPY_TO_RAM=1` and `-D PICO_USE_BLOCK
 debug probe protocols reset the chip after loading and can't start them, use `pio debug` instead.
 With `no_flash` on RP2040 the SDK doesn't read the flash's unique ID, so the USB serial number is `EEEEEEEEEEEEEEEE`.
 
+## picotool post-processing (RP2350)
+
+Like the picotool functions of the SDK's CMake build, run on the ELF after linking (and so in the `.bin` and
+`.uf2` too). See `picosdk-partition-table-signing`.
+
+| Option | Effect |
+|---|---|
+| `board_build.picosdk.partition_table = <file>.json` | Embed a partition table in the binary (`pico_embed_pt_in_binary()`). |
+| `board_build.picosdk.hash = yes` | Add a SHA-256 hash, which the bootrom checks before starting the image (`pico_hash_binary()`). |
+| `board_build.picosdk.sign_key = <file>.pem` | Sign the image with a secp256k1 key (`pico_sign_binary()`). The key's hash for the OTP is written to `.pio/build/<env>/firmware.otp.json`. A signed binary also runs without secure boot; nothing is written to the chip's OTP. The SDK's example key is refused, unless `board_build.picosdk.allow_example_keys = yes`. |
+| `board_build.picosdk.otp_file = <file>.json` | Where to write the OTP JSON (`pico_set_otp_key_output_file()`). |
+| `board_build.picosdk.version = <major>.<minor>` | The binary's version in its image definition (`pico_set_binary_version()`). |
+| `board_build.picosdk.rollback = <version> [<rows>]` | Rollback version (and OTP rows) in the seal; needs `sign_key`. |
+| `board_build.picosdk.clear_sram = yes` | The bootrom clears the SRAM before loading (`pico_load_map_clear_sram()`). |
+| `board_build.picosdk.load_map = yes` | Add a load map (`pico_ensure_load_map()`). |
+| `board_build.picosdk.uf2_family = <family>` | UF2 family, e.g. `rp2350-arm-ns` or `data` (`pico_set_uf2_family()`). |
+| `board_build.picosdk.uf2_package_addr = <address>` | Write the UF2 for another flash address, e.g. a partition (`pico_package_uf2_output()`). |
+
+RP2350 UF2 files get the absolute block of the RP2350-E10 workaround, like in CMake, unless the board header or
+`-D PICO_RP2350_A2_SUPPORTED=0` turns off A2 support. Encrypted binaries (`pico_encrypt_binary()`) aren't
+supported: the picotool package (2.0.0) doesn't have the options SDK 2.3 uses for them.
+
 ## C++
 
 Like in a CMake build of the SDK, C++ is compiled without exceptions and RTTI by default. The same names as the

@@ -31,6 +31,7 @@ jobs:
           - "examples/picosdk-binary-type"
           - "examples/picosdk-usb-device-multi-cdc"
           - "examples/picosdk-usb-host-cdc-msc-hid"
+          - "examples/picosdk-partition-table-signing"
           - "examples/picosdk-cpp-exceptions-rtti"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
