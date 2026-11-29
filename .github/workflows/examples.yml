@@ -59,6 +59,7 @@ jobs:
               examples/picosdk-psram
               examples/picosdk-hello-multicore
               examples/picosdk-wifi-scan
+              examples/picosdk-usb-dual-pio-usb-host
     name: build (${{ matrix.os }}, ${{ matrix.group.name }})
     runs-on: ${{ matrix.os }}
     steps:
