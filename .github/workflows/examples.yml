@@ -17,18 +17,23 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         group:
           - name: arduino-1
+            cache: arduino
+            save_cache: true
             examples: >-
               examples/arduino-blink
               examples/arduino-wifi-scan
               examples/arduino-pioasm-blink
               examples/arduino-external-libs
           - name: arduino-2
+            cache: arduino
             examples: >-
               examples/arduino-ethernet-ota
               examples/arduino-signed-ota
               examples/arduino-littlefs
               examples/arduino-ota
           - name: picosdk-1
+            cache: picosdk
+            save_cache: true
             examples: >-
               examples/mbed-ce-hello-world
               examples/picosdk-blink
@@ -37,6 +42,7 @@ jobs:
               examples/picosdk-ble-temp-sensor
               examples/picosdk-pioasm-blink
           - name: picosdk-2
+            cache: picosdk
             examples: >-
               examples/picosdk-freertos-wifi-httpd
               examples/picosdk-bt-classic-spp-streamer
@@ -45,6 +51,7 @@ jobs:
               examples/picosdk-wifi-https
               examples/picosdk-usb-device-multi-cdc
           - name: picosdk-3
+            cache: picosdk
             examples: >-
               examples/picosdk-freertos-hello
               examples/picosdk-binary-type
@@ -68,13 +75,15 @@ jobs:
             git config --system core.longpaths true
           fi
         shell: bash
-      # The toolchains and frameworks of this group. platform.json and platform.py define their versions, so a
-      # change there starts with a fresh download.
-      - name: Cache PlatformIO packages
-        uses: actions/cache@v6
+      # The toolchains and frameworks, one cache per OS and family (arduino: examples/arduino-*, picosdk:
+      # examples/picosdk-* and examples/mbed-ce-*), as the repository has 10 GB of cache in total.
+      # platform.json and platform.py define the package versions, so a change there starts with a fresh download.
+      - name: Restore PlatformIO packages
+        id: cache
+        uses: actions/cache/restore@v6
         with:
           path: ~/.platformio/packages
-          key: pio-packages-${{ runner.os }}-${{ matrix.group.name }}-${{ hashFiles('platform.json', 'platform.py') }}
+          key: pio-packages-${{ runner.os }}-${{ matrix.group.cache }}-${{ hashFiles('platform.json', 'platform.py') }}
       - name: Install dependencies
         run: |
           pip install -U https://github.com/platformio/platformio/archive/develop.zip
@@ -112,3 +121,23 @@ jobs:
             exit 1
           fi
         shell: bash
+      # One group per family saves the cache, after installing the packages of all examples of the family
+      # (without building them), so that the cache has what the other groups of the family need too.
+      - name: Install the packages of all examples of the family
+        if: ${{ !cancelled() && matrix.group.save_cache && steps.cache.outputs.cache-hit != 'true' }}
+        run: |
+          if [ "${{ matrix.group.cache }}" == "arduino" ]; then
+            examples="examples/arduino-*"
+          else
+            examples="examples/picosdk-* examples/mbed-ce-*"
+          fi
+          for example in $examples; do
+            pio pkg install -d "$example"
+          done
+        shell: bash
+      - name: Save PlatformIO packages
+        if: ${{ !cancelled() && matrix.group.save_cache && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.platformio/packages
+          key: ${{ steps.cache.outputs.cache-primary-key }}
