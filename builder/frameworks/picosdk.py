@@ -560,9 +560,21 @@ def compile_gatt_files():
             env.Exit(1)
 
 def build_btstack():
-    # opt-in BLE support: pico_btstack_ble + pico_btstack_cyw43 in a CMake build.
+    # opt-in Bluetooth: pico_btstack_ble (PIO_USE_BTSTACK_BLE) and/or pico_btstack_classic with the SBC codec
+    # (PIO_USE_BTSTACK_CLASSIC), with pico_btstack_cyw43, as in a CMake build.
     # The project has to provide a btstack_config.h, e.g. in its include/ folder.
+    use_ble = "PIO_USE_BTSTACK_BLE" in cpp_defines
+    use_classic = "PIO_USE_BTSTACK_CLASSIC" in cpp_defines
     btstack_dir = join(FRAMEWORK_DIR, "lib", "btstack")
+    defines = [
+        ("CYW43_ENABLE_BLUETOOTH", 1),
+        ("LIB_PICO_BTSTACK_CYW43", 1),
+        ("LIB_PICO_BTSTACK_FLASH_BANK", 1),
+    ]
+    if use_ble:
+        defines += [("ENABLE_BLE", 1), ("LIB_PICO_BTSTACK_BLE", 1)]
+    if use_classic:
+        defines += [("ENABLE_CLASSIC", 1), ("LIB_PICO_BTSTACK_CLASSIC", 1)]
     env.Append(CPPPATH=[
         btstack_dir,
         join(btstack_dir, "3rd-party", "md5"),
@@ -570,14 +582,10 @@ def build_btstack():
         join(btstack_dir, "3rd-party", "rijndael"),
         join(btstack_dir, "3rd-party", "micro-ecc"),
         join(btstack_dir, "3rd-party", "segger-rtt"),
+        join(btstack_dir, "3rd-party", "bluedroid", "decoder", "include"),
+        join(btstack_dir, "3rd-party", "bluedroid", "encoder", "include"),
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_btstack", "include"),
-    ], CPPDEFINES=[
-        ("ENABLE_BLE", 1),
-        ("CYW43_ENABLE_BLUETOOTH", 1),
-        ("LIB_PICO_BTSTACK_BLE", 1),
-        ("LIB_PICO_BTSTACK_CYW43", 1),
-        ("LIB_PICO_BTSTACK_FLASH_BANK", 1),
-    ])
+    ], CPPDEFINES=defines)
     # pico_btstack_base
     base_src = [
         "3rd-party/micro-ecc/uECC.c",
@@ -615,11 +623,41 @@ def build_btstack():
         ble_src += ["src/ble/gatt-service/hids_host.c", "src/ble/gatt_service_client.c"]
     else:
         ble_src.append("src/ble/gatt-service/hids_client.c")
+    # pico_btstack_classic
+    classic_src = [
+        "src/classic/%s.c" % f for f in (
+            "a2dp", "a2dp_sink", "a2dp_source", "avdtp", "avdtp_acceptor", "avdtp_initiator", "avdtp_sink",
+            "avdtp_source", "avdtp_util", "avrcp", "avrcp_browsing", "avrcp_browsing_controller",
+            "avrcp_browsing_target", "avrcp_controller", "avrcp_cover_art_client", "avrcp_media_item_iterator",
+            "avrcp_target", "btstack_cvsd_plc", "btstack_link_key_db_tlv", "btstack_sbc_plc", "device_id_server",
+            "gatt_sdp", "goep_client", "goep_server", "hfp", "hfp_ag", "hfp_gsm_model", "hfp_hf", "hfp_msbc",
+            "hid_device", "hid_host", "hsp_ag", "hsp_hs", "obex_iterator", "obex_message_builder", "obex_parser",
+            "obex_srm_client", "pan", "pbap_client", "rfcomm", "sdp_client", "sdp_client_rfcomm", "sdp_server",
+            "sdp_util", "spp_server")
+    ]
+    src = base_src + (ble_src if use_ble else []) + (classic_src if use_classic else [])
     env.BuildSources(
         join("$BUILD_DIR", "BTstack"),
         btstack_dir,
-        "-<*> " + " ".join("+<%s>" % f for f in base_src + ble_src)
+        "-<*> " + " ".join("+<%s>" % f for f in src if isfile(join(btstack_dir, f)))
     )
+    if use_classic:
+        # pico_btstack_sbc_encoder / _decoder (and _common), for A2DP and HFP: a library, so that they're only
+        # linked if the program uses them
+        sbc_src = ["src/classic/btstack_sbc_bluedroid.c", "src/classic/btstack_sbc_encoder_bluedroid.c",
+                   "src/classic/btstack_sbc_decoder_bluedroid.c"]
+        sbc_src += ["3rd-party/bluedroid/encoder/srce/%s.c" % f for f in (
+            "sbc_analysis", "sbc_dct", "sbc_dct_coeffs", "sbc_enc_bit_alloc_mono", "sbc_enc_bit_alloc_ste",
+            "sbc_enc_coeffs", "sbc_encoder", "sbc_packing")]
+        sbc_src += ["3rd-party/bluedroid/decoder/srce/%s.c" % f for f in (
+            "alloc", "bitalloc", "bitalloc-sbc", "bitstream-decode", "decoder-oina", "decoder-private",
+            "decoder-sbc", "dequant", "framing", "framing-sbc", "oi_codec_version", "synthesis-sbc",
+            "synthesis-dct8", "synthesis-8-generated")]
+        env.Append(LIBS=[env.BuildLibrary(
+            join("$BUILD_DIR", "BTstackSBC"),
+            btstack_dir,
+            "-<*> " + " ".join("+<%s>" % f for f in sbc_src if isfile(join(btstack_dir, f)))
+        )])
     # pico_btstack_flash_bank, pico_btstack_run_loop_async_context and btstack_stdin_pico.c (pico_btstack_base)
     env.BuildSources(
         join("$BUILD_DIR", "PicoSDKBTstack"),
@@ -727,7 +765,8 @@ def build_cyw43_arch():
         return
     # -D CYW43_LWIP=0 is what pico_cyw43_arch_none does: WiFi driver without lwIP (e.g. for BLE only)
     use_lwip = get_define_value("CYW43_LWIP", "1") != "0"
-    use_btstack = "PIO_USE_BTSTACK_BLE" in cpp_defines
+    # BTstack with BLE (PIO_USE_BTSTACK_BLE) and/or Bluetooth Classic (PIO_USE_BTSTACK_CLASSIC)
+    use_btstack = "PIO_USE_BTSTACK_BLE" in cpp_defines or "PIO_USE_BTSTACK_CLASSIC" in cpp_defines
     env.Append(CPPPATH=[
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_cyw43_arch", "include"),
         join(FRAMEWORK_DIR, "src", "rp2_common", "pico_cyw43_driver", "include"),
