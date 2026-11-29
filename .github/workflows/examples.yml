@@ -29,6 +29,7 @@ jobs:
           - "examples/picosdk-freertos-wifi-httpd"
           - "examples/picosdk-psram"
           - "examples/picosdk-binary-type"
+          - "examples/picosdk-cpp-exceptions-rtti"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
     steps:
