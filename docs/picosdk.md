@@ -28,7 +28,8 @@ build_flags =
 | `board_build.picosdk.freertos = yes` | Builds FreeRTOS SMP with the port for the chip (RP2040, RP2350 Arm, RP2350 RISC-V) and `pico_async_context_freertos`. Needs `FreeRTOSConfig.h` in `include/`. The kernel package `framework-picosdk-freertos` is only downloaded when this is set. | `picosdk-freertos-hello` |
 | `board_build.picosdk.freertos_heap = 4` | FreeRTOS heap: `1` to `5` (`heap_<N>.c`, default `4`), or `static` for no heap and static allocation only (`FreeRTOS-Kernel-Static`). | `picosdk-freertos-hello` |
 | `-D PIO_USE_TINYUSB_DEVICE` | The program's own USB device with TinyUSB (`tinyusb_device`), configured by its `tusb_config.h` (in `include/` or `src/`), with its own descriptors. Also builds TinyUSB's board support (`bsp/board_api.h`, `tinyusb_board`). Without a `PIO_STDIO_*` option, stdio defaults to UART; with `-D PIO_STDIO_USB` it uses the first CDC interface of the program's configuration. Add `-D PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=1` so that `pio run -t upload` can reboot the board into BOOTSEL. | `picosdk-usb-device-multi-cdc` |
-| `-D PIO_USE_TINYUSB_HOST` | USB host with TinyUSB (`tinyusb_host`, CDC, HID, MSC and vendor class drivers), configured by the program's `tusb_config.h`. stdio defaults to UART; USB stdio isn't possible. | `picosdk-usb-host-cdc-msc-hid` |
+| `-D PIO_USE_TINYUSB_HOST` | USB host with TinyUSB (`tinyusb_host`, CDC, HID, MSC and vendor class drivers), configured by the program's `tusb_config.h`. stdio defaults to UART; USB stdio isn't possible, since the native port is the host. | `picosdk-usb-host-cdc-msc-hid` |
+| `-D PIO_USE_TINYUSB_HOST -D CFG_TUH_RPI_PIO_USB=1` | The host on PIO-USB (`tinyusb_pico_pio_usb`) instead of the native port, which stays a device: combine with `-D PIO_USE_TINYUSB_DEVICE` for the program's own device, or with `-D PIO_STDIO_USB` for USB stdio. Needs the [Pico-PIO-USB](https://github.com/sekigon-gonnoc/Pico-PIO-USB) library, e.g. `lib_deps = https://github.com/sekigon-gonnoc/Pico-PIO-USB.git#0.6.1` with `lib_ignore = Adafruit TinyUSB Library`, `lib_compat_mode = off` and `lib_ldf_mode = off` (its manifest is for Arduino), or `board_build.picosdk.pio_usb_path` (like `PICO_PIO_USB_PATH` in CMake). A project that only uses USB stdio can also run a host on PIO-USB through its own `tusb_config.h` (with `CFG_TUH_ENABLED` and `CFG_TUH_RPI_PIO_USB`): a `tusb_config.h` in `include/` or `src/` always replaces `pico_stdio_usb`'s. | `picosdk-usb-dual-pio-usb-host`, `picosdk-usb-dual-hid-keyboard` |
 | `-D PIO_USE_HARDWARE_EXCEPTION` | RISC-V only: builds `hardware_exception`, which replaces the startup code's exception handler with its own table. It is always built on Arm. | |
 
 The lwIP apps (MQTT, HTTP server and client, SNTP, mDNS, NetBIOS, TFTP, SMTP, iperf) are always available on
@@ -101,11 +102,14 @@ SDK's optimized implementation, using the bootrom, hardware divider or coprocess
 | `blocked_ram` | RP2040 | Like `default`, with SRAM used through the non-striped alias at `0x21000000`. |
 | `xip_ram` | RP2350 | Like `no_flash`, but in the 16 kB XIP cache used as RAM (12 kB after the stacks): only for very small programs, e.g. with `-D PIO_STDIO_NONE -D PIO_DEFAULT_PRINTF_IMPL=none -D PICO_HEAP_SIZE=0x200`. |
 
-The builder sets `PICO_NO_FLASH`, `PICO_COPY_TO_RAM`, `PICO_USE_BLOCKED_RAM` and `PICO_XIP_RAM` to match; the
-CMake-style `-D PICO_NO_FLASH=1`, `-D PICO_COPY_TO_RAM=1` and `-D PICO_USE_BLOCKED_RAM=1` select the type too.
+The builder sets `PICO_NO_FLASH`, `PICO_COPY_TO_RAM`, `PICO_USE_BLOCKED_RAM` and `PICO_XIP_RAM` to match, always to
+0 or 1 like CMake (so test them with `#if`, not `#ifdef`); the CMake-style `-D PICO_NO_FLASH=1`, `-D PICO_COPY_TO_RAM=1` and `-D PICO_USE_BLOCKED_RAM=1` select the type too.
 `no_flash` and `xip_ram` binaries are uploaded with `upload_protocol = picotool` (default) or `mbed` (UF2 copy); the
 debug probe protocols reset the chip after loading and can't start them, use `pio debug` instead.
 With `no_flash` on RP2040 the SDK doesn't read the flash's unique ID, so the USB serial number is `EEEEEEEEEEEEEEEE`.
+For `copy_to_ram` and `no_flash`, the size report counts every section at an SRAM address as RAM, so data that the
+program keeps in flash (e.g. `.flashdata` sections) isn't counted. The `picosdk-wifi-scan` example has a `copy_to_ram`
+environment that keeps the CYW43 firmware in flash this way.
 
 ## picotool post-processing (RP2350)
 

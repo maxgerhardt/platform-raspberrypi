@@ -50,6 +50,7 @@ jobs:
               examples/picosdk-usb-host-cdc-msc-hid
               examples/picosdk-wifi-https
               examples/picosdk-usb-device-multi-cdc
+              examples/picosdk-usb-dual-hid-keyboard
           - name: picosdk-3
             cache: picosdk
             examples: >-
@@ -59,6 +60,7 @@ jobs:
               examples/picosdk-psram
               examples/picosdk-hello-multicore
               examples/picosdk-wifi-scan
+              examples/picosdk-usb-dual-pio-usb-host
     name: build (${{ matrix.os }}, ${{ matrix.group.name }})
     runs-on: ${{ matrix.os }}
     steps:

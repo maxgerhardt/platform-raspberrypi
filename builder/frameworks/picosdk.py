@@ -1,5 +1,5 @@
 from os.path import isdir, isfile, join
-from os import makedirs
+from os import listdir, makedirs
 from pathlib import Path
 import re
 import sys
@@ -436,15 +436,20 @@ if binary_type != "default":
 # for main.py: no_flash binaries are started differently by debug probe uploads
 env.Replace(PICOSDK_BINARY_TYPE=binary_type)
 # size report: what is stored in flash, and what occupies RAM
+# For RAM binaries, RAM is every section whose address ("size -A -d", decimal) is in SRAM (0x20000000 = 536870912
+# up to 0x20082000 = 537403392), except the heap and stack placeholders. So sections that the project keeps in
+# flash (e.g. the CYW43 firmware in .rodata) aren't counted as RAM.
+# (no "$" at the end: SCons would take it as a variable)
+ram_sections_regexp = r"^(?!\.heap\s|\.stack1?_dummy\s)\.[\w.]+\s+(\d+)\s+53[67]\d{6}(?!\d)"
 if binary_type == "copy_to_ram":
     env.Replace(
         SIZEPROGREGEXP=r"^(?:\.boot2|\.flashtext|\.text|\.rodata|\.data|\.ARM.exidx|\.binary_info)\s+(\d+).*",
-        SIZEDATAREGEXP=r"^(?:\.ram_vector_table|\.text|\.rodata|\.data|\.ARM.exidx|\.bss|\.uninitialized_data)\s+(\d+).*",
+        SIZEDATAREGEXP=ram_sections_regexp,
     )
 elif is_no_flash:
     env.Replace(
         SIZEPROGREGEXP=r"^(?!)",  # nothing in flash
-        SIZEDATAREGEXP=r"^(?:\.text|\.rodata|\.data|\.ARM.exidx|\.binary_info|\.bss|\.uninitialized_data)\s+(\d+).*",
+        SIZEDATAREGEXP=ram_sections_regexp,
     )
 
 timeout = get_define_value("PIO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS", 0)
@@ -456,6 +461,9 @@ stdio_select_flags = ("PIO_STDIO_USB", "PIO_STDIO_UART", "PIO_STDIO_SEMIHOSTING"
 # The program's own TinyUSB device or host (tinyusb_device / tinyusb_host in CMake), with its own tusb_config.h
 use_tinyusb_device = "PIO_USE_TINYUSB_DEVICE" in cpp_defines
 use_tinyusb_host = "PIO_USE_TINYUSB_HOST" in cpp_defines
+# The host on PIO-USB (CFG_TUH_RPI_PIO_USB=1, like family_add_pico_pio_usb() in CMake): the native USB port stays a
+# device, for USB stdio or the program's own device. The project provides the Pico-PIO-USB library.
+use_pio_usb_host = use_tinyusb_host and get_define_value("CFG_TUH_RPI_PIO_USB", "0") not in ("0", "")
 if not any(flag in cpp_defines for flag in stdio_select_flags):
     if use_tinyusb_device or use_tinyusb_host:
         # USB stdio would need a CDC interface in the program's own USB configuration (or is impossible in
@@ -465,20 +473,36 @@ if not any(flag in cpp_defines for flag in stdio_select_flags):
     else:
         print("No stdio implementation defined, defaulting to USB.")
         cpp_defines.append("PIO_STDIO_USB")
-if use_tinyusb_host and "PIO_STDIO_USB" in cpp_defines:
-    sys.stderr.write("Error: PIO_STDIO_USB can't be used with PIO_USE_TINYUSB_HOST (the USB port is the host)\n")
+if use_tinyusb_host and not use_pio_usb_host and "PIO_STDIO_USB" in cpp_defines:
+    sys.stderr.write("Error: PIO_STDIO_USB can't be used with PIO_USE_TINYUSB_HOST (the USB port is the host). "
+                     "For a host on PIO-USB, add -D CFG_TUH_RPI_PIO_USB=1.\n")
     env.Exit(1)
-if use_tinyusb_device and use_tinyusb_host:
+if use_tinyusb_device and use_tinyusb_host and not use_pio_usb_host:
     sys.stderr.write("Error: the USB controller is either device (PIO_USE_TINYUSB_DEVICE) "
-                     "or host (PIO_USE_TINYUSB_HOST), not both\n")
+                     "or host (PIO_USE_TINYUSB_HOST), not both. "
+                     "For a host on PIO-USB, add -D CFG_TUH_RPI_PIO_USB=1.\n")
     env.Exit(1)
 
 is_cyw43_board = any(str(flag).startswith("PICO_CYW43_SUPPORTED") for flag in cpp_defines)
 
+def find_pico_pio_usb():
+    # folder with pio_usb.h: board_build.picosdk.pio_usb_path, else a library in lib_deps or lib/
+    custom = board.get("build.picosdk.pio_usb_path", "")
+    candidates = [custom, join(custom, "src")] if custom else []
+    for libs_dir in (join(env.subst("$PROJECT_LIBDEPS_DIR"), env.subst("$PIOENV")), env.subst("$PROJECT_LIB_DIR")):
+        if isdir(libs_dir):
+            for name in sorted(listdir(libs_dir)):
+                candidates += [join(libs_dir, name, "src"), join(libs_dir, name)]
+    for d in candidates:
+        if isfile(join(env.subst(d), "pio_usb.h")):
+            return env.subst(d)
+    return None
+
 def build_tinyusb():
     # TinyUSB, with the sources of lib/tinyusb/hw/bsp/rp2040/family.cmake:
     #   tinyusb_device: for pico_stdio_usb, and for the program's own USB device (PIO_USE_TINYUSB_DEVICE)
-    #   tinyusb_host:   for the program's own USB host (PIO_USE_TINYUSB_HOST)
+    #   tinyusb_host:   for the program's own USB host (PIO_USE_TINYUSB_HOST), on the native port or, with
+    #                   CFG_TUH_RPI_PIO_USB=1, on PIO-USB (tinyusb_pico_pio_usb, next to the native port's device)
     #   tinyusb_board:  TinyUSB's board support (bsp/board_api.h: board_init(), board_led_write(), ...), which
     #                   the TinyUSB and pico-examples USB examples use. Built as a library: only linked if used.
     tusb_dir = join(FRAMEWORK_DIR, "lib", "tinyusb")
@@ -488,7 +512,8 @@ def build_tinyusb():
     ]
     if get_define_value("CFG_TUSB_DEBUG") is None:
         defines.append(("CFG_TUSB_DEBUG", 0))
-    if use_tinyusb_host:
+    native_host = use_tinyusb_host and not use_pio_usb_host
+    if native_host:
         defines.append(("RP2040_USB_HOST_MODE", 1))
     else:
         defines += [
@@ -500,30 +525,54 @@ def build_tinyusb():
         # LIB_TINYUSB_DEVICE / LIB_TINYUSB_HOST make pico_stdio_usb leave TinyUSB to the program (no tusb_init(),
         # no background task, no descriptors of its own). The program's tusb_config.h (in include/ or src/,
         # like target_include_directories() in CMake) comes before pico_stdio_usb's.
-        flags.append("LIB_TINYUSB_HOST" if use_tinyusb_host else "LIB_TINYUSB_DEVICE")
+        if use_tinyusb_host:
+            flags.append("LIB_TINYUSB_HOST")
+        if use_tinyusb_device:
+            flags.append("LIB_TINYUSB_DEVICE")
+    if use_tinyusb_device or use_tinyusb_host or any(
+            isfile(join(env.subst(d), "tusb_config.h")) for d in ("$PROJECT_INCLUDE_DIR", "$PROJECT_SRC_DIR")):
+        # also with only USB stdio: a project's own tusb_config.h (e.g. for a host on PIO-USB next to stdio)
+        # replaces pico_stdio_usb's, like in CMake, where the program's include folders come first
         env.Prepend(CPPPATH=["$PROJECT_INCLUDE_DIR", "$PROJECT_SRC_DIR"])
 
     src = ["src/tusb.c", "src/common/tusb_fifo.c", "src/portable/raspberrypi/rp2040/rp2040_usb.c"]
-    if use_tinyusb_host:
-        src += [
-            "src/portable/raspberrypi/rp2040/hcd_rp2040.c", "src/host/usbh.c", "src/host/hub.c",
-            "src/class/cdc/cdc_host.c", "src/class/hid/hid_host.c", "src/class/msc/msc_host.c",
-            "src/class/vendor/vendor_host.c",
-        ]
+    host_src = [
+        "src/host/usbh.c", "src/host/hub.c", "src/class/cdc/cdc_host.c", "src/class/hid/hid_host.c",
+        "src/class/msc/msc_host.c", "src/class/vendor/vendor_host.c",
+    ]
+    device_src = [
+        "src/portable/raspberrypi/rp2040/dcd_rp2040.c", "src/device/usbd.c", "src/device/usbd_control.c",
+        "src/class/audio/audio_device.c", "src/class/cdc/cdc_device.c", "src/class/dfu/dfu_device.c",
+        "src/class/dfu/dfu_rt_device.c", "src/class/hid/hid_device.c", "src/class/midi/midi_device.c",
+        "src/class/msc/msc_device.c", "src/class/net/ecm_rndis_device.c", "src/class/net/ncm_device.c",
+        "src/class/usbtmc/usbtmc_device.c", "src/class/vendor/vendor_device.c",
+        "src/class/video/video_device.c",
+    ]
+    if native_host:
+        src += host_src + ["src/portable/raspberrypi/rp2040/hcd_rp2040.c"]
+    elif use_tinyusb_device and not use_tinyusb_host:
+        src += device_src
     else:
-        src += [
-            "src/portable/raspberrypi/rp2040/dcd_rp2040.c", "src/device/usbd.c", "src/device/usbd_control.c",
-            "src/class/audio/audio_device.c", "src/class/cdc/cdc_device.c", "src/class/dfu/dfu_device.c",
-            "src/class/dfu/dfu_rt_device.c", "src/class/hid/hid_device.c", "src/class/midi/midi_device.c",
-            "src/class/msc/msc_device.c", "src/class/net/ecm_rndis_device.c", "src/class/net/ncm_device.c",
-            "src/class/usbtmc/usbtmc_device.c", "src/class/vendor/vendor_device.c",
-            "src/class/video/video_device.c",
-        ]
+        # Host on PIO-USB next to the native port's device. Also for USB stdio: a project can run a host on
+        # PIO-USB through its own tusb_config.h (CFG_TUH_ENABLED, CFG_TUH_RPI_PIO_USB) while pico_stdio_usb
+        # drives TinyUSB. The host files compile to nothing unless the config enables the host.
+        src += device_src + host_src + ["src/portable/raspberrypi/pio_usb/hcd_pio_usb.c"]
+        # hcd_pio_usb.c and TinyUSB's board support include pio_usb.h. Like PICO_PIO_USB_PATH in CMake, find the
+        # Pico-PIO-USB library (which the project builds, e.g. from lib_deps) and add its include folder.
+        pio_usb_dir = find_pico_pio_usb()
+        if pio_usb_dir:
+            print("PIO-USB: Pico-PIO-USB in %s" % pio_usb_dir)
+            env.Append(CPPPATH=[pio_usb_dir])
+        elif use_pio_usb_host:
+            sys.stderr.write(
+                "Error: CFG_TUH_RPI_PIO_USB needs the Pico-PIO-USB library, e.g. lib_deps = "
+                "https://github.com/sekigon-gonnoc/Pico-PIO-USB.git, or board_build.picosdk.pio_usb_path\n")
+            env.Exit(1)
     env.BuildSources(
         join("$BUILD_DIR", "PicoSDKTinyUSB"), tusb_dir,
         "-<*> " + " ".join("+<%s>" % f for f in src if isfile(join(tusb_dir, f)))
     )
-    if not use_tinyusb_host:
+    if not native_host:
         # pico_fix_rp2040_usb_device_enumeration
         env.BuildSources(
             join("$BUILD_DIR", "PicoSDKPicoFix"),
@@ -1084,17 +1133,15 @@ def build_boot2():
             pad_args.append("-a riscv" if is_riscv else "-a arm")
     # the RP2040 version of pad_checksum doesn't take an "-a" argument at all.
 
-    current_defines = []
-    for x in env["CPPDEFINES"]:
-        # boot2 is standalone code (its own target in CMake): no RTOS adapter header for it
-        if isinstance(x, tuple) and x[0] == "PICO_CONFIG_RTOS_ADAPTER_HEADER":
-            continue
-        # can be a tuple (key, value) or just a key
-        if isinstance(x, tuple):
-            current_defines.append(f"-D{x[0]}={str(x[1])}")
-        else:
-            current_defines.append(f"-D{x}")
-    gen_boot2_cmd = env.Command(
+    # boot2 is standalone code (its own target in CMake): no RTOS adapter header for it. The defines are
+    # expanded by SCons ($_CPPDEFFLAGS), so they're quoted for the shell like in every other compile command
+    # (e.g. values with parentheses or quotes).
+    boot2_env = env.Clone()
+    boot2_env.Replace(CPPDEFINES=[
+        x for x in env["CPPDEFINES"]
+        if not (isinstance(x, (tuple, list)) and x[0] == "PICO_CONFIG_RTOS_ADAPTER_HEADER")
+    ])
+    gen_boot2_cmd = boot2_env.Command(
         join("$BUILD_DIR", "boot2.S"),  # $TARGET
         join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "compile_time_choice.S"),  # $SOURCE
         env.VerboseAction(" ".join([
@@ -1102,9 +1149,8 @@ def build_boot2():
             "$ASPPFLAGS",
             #"$ASFLAGS",
             #"$CCFLAGS",
-        ] 
-        + current_defines
-        + [
+            "$_CPPDEFFLAGS",
+        ] + [
             "-I\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "asminclude"),
             "-I\"%s\"" % join(FRAMEWORK_DIR, "src", mcu, "boot_stage2", "include"),
             "-I\"%s\"" % join(FRAMEWORK_DIR, "src", "common", "pico_base_headers", "include"),
