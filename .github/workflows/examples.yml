@@ -50,6 +50,7 @@ jobs:
               examples/picosdk-usb-host-cdc-msc-hid
               examples/picosdk-wifi-https
               examples/picosdk-usb-device-multi-cdc
+              examples/picosdk-usb-dual-hid-keyboard
           - name: picosdk-3
             cache: picosdk
             examples: >-
