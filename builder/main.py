@@ -186,6 +186,8 @@ def BeforeUpload(target, source, env):  # pylint: disable=W0613,W0621
 def generate_uf2(target, source, env):
     elf_file = target[0].get_path()
     extra_flags = board.get("build.picotool_uf2_extra_flags", "").split(" ")
+    # picosdk: --abs-block (RP2350-E10), --family, -o <package address> (see picotool_postprocessing())
+    extra_flags = list(env.get("PICOSDK_UF2_FLAGS", [])) + extra_flags
     env.Execute(
         " ".join(
             [
@@ -422,6 +424,10 @@ else:
 env.AddPlatformTarget("buildfs", target_firm, target_firm, "Build Filesystem Image")
 AlwaysBuild(env.Alias("nobuild", target_firm))
 target_buildprog = env.Alias("buildprog", [target_firm, target_signed_bin], target_firm)
+
+# picosdk: picotool post-processing of the ELF (partition table, seal), before the UF2 is made from it
+for action in env.get("PICOSDK_POST_ACTIONS", []):
+    env.AddPostAction(target_elf, action)
 
 env.AddPostAction(
     target_elf, env.VerboseAction(generate_uf2, "Generating UF2 image")
