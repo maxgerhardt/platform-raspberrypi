@@ -156,6 +156,23 @@ extension), RISC-V uses GCC 15.1. Another version can be selected with e.g.
 | `board_build.picosdk.board_header = <file>.h` | SDK board header from `src/boards/include/boards` (pin definitions, flash, PSRAM, WiFi chip). By default there is a mapping per board, then a header with the same name as the board or its variant, then `pico.h` / `pico2.h`. |
 | `board_build.mcu = rp2350-riscv` | Build for the RP2350's RISC-V cores instead of Arm. |
 
+## Program information (`picotool info`)
+
+The binary info that `picotool info` shows, like in CMake: the program name is the project folder's name (CMake's
+target name, `PICO_TARGET_NAME`), and also `pico_board`, `boot2_name` and the build type (`Release`, or `Debug` with
+`build_type = debug`).
+
+| Option | Effect |
+|---|---|
+| `board_build.picosdk.program_name = <text>` | Program name instead of the folder name (`pico_set_program_name()`). |
+| `board_build.picosdk.program_version = <text>` | Version string (`pico_set_program_version()`). |
+| `board_build.picosdk.program_description = <text>` | Description (`pico_set_program_description()`). |
+| `board_build.picosdk.program_url = <text>` | Web site (`pico_set_program_url()`). |
+
+The texts can contain spaces and quotes (write `%` as `%%` in `platformio.ini`). They go into a generated C file
+rather than onto the command line. `-D PICO_PROGRAM_NAME=\"...\"` and the other `PICO_PROGRAM_*` defines in
+`build_flags` still work and take precedence.
+
 ## Build details
 
 | Option | Effect |
