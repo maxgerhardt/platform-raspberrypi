@@ -60,8 +60,10 @@ jobs:
               examples/picosdk-pioasm-blink-auto
               examples/picosdk-psram
               examples/picosdk-hello-multicore
+              examples/picosdk-bt-pan-http-server
               examples/picosdk-wifi-scan
               examples/picosdk-usb-dual-pio-usb-host
+              examples/picosdk-bt-mesh-node
     name: build (${{ matrix.os }}, ${{ matrix.group.name }})
     runs-on: ${{ matrix.os }}
     steps:
