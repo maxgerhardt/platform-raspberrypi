@@ -373,6 +373,22 @@ if not "PIO_NO_BINARY_INFO" in cpp_defines:
 if not "PIO_USE_DEFAULT_PAGE_SIZE" in cpp_defines:
     env.Append(LINKFLAGS=["-Wl,-z,max-page-size=4096"])
 
+def linker_supports(option):
+    # like pico_standard_link: ask the toolchain's ld whether it knows an option (e.g. binutils >= 2.39 options)
+    import subprocess
+    try:
+        sysenv = dict(env["ENV"])
+        ld = subprocess.run([env.subst("$CC"), "-print-prog-name=ld"], capture_output=True, text=True,
+                            env=sysenv, timeout=30).stdout.strip()
+        return option in subprocess.run([ld, "--help"], capture_output=True, text=True, env=sysenv,
+                                        timeout=30).stdout
+    except Exception:
+        return False
+
+# binutils >= 2.39 warns about the RWX segments the SDK's linker scripts create; CMake turns that off too
+if linker_supports("no-warn-rwx-segments"):
+    env.Append(LINKFLAGS=["-Wl,--no-warn-rwx-segments"])
+
 # Binary type (CMake: PICO_DEFAULT_BINARY_TYPE / pico_set_binary_type): which memmap_<type>.ld is linked.
 #   default     - runs from flash (XIP)
 #   copy_to_ram - stored in flash, copied to RAM at boot and run from there
@@ -866,15 +882,22 @@ def build_cyw43_arch():
         "+<smtp/smtp.c>", "+<lwiperf/lwiperf.c>"])
     env.Append(CPPPATH=[join(FRAMEWORK_DIR, "lib", "lwip", "src", "apps", "http")])
     httpd_content = build_httpd_content()
-    lwip_apps = env.BuildLibrary(
-        join("$BUILD_DIR", "LwipApps"),
-        join(FRAMEWORK_DIR, "lib", "lwip", "src", "apps"),
-        lwip_apps_filter
-    )
-    if httpd_content:
-        # fs.c includes it through the HTTPD_FSDATA_FILE macro, which SCons' include scanner can't follow
-        env.Depends(lwip_apps[0].sources, httpd_content)
-    env.Prepend(LIBS=[lwip_apps])
+    def build_lwip_apps():
+        # altcp_proxyconnect.c (with LWIP_ALTCP) assigns a function pointer of the wrong type, which GCC >= 14 makes
+        # an error. CMake only compiles it if the program links pico_lwip_http; here it's always built, so keep it a
+        # warning. The library gets its own environment for that, cloned at the end, when all flags are set.
+        apps_env = env.Clone()
+        apps_env.Append(CFLAGS=["-Wno-error=incompatible-pointer-types"])
+        lwip_apps = apps_env.BuildLibrary(
+            join("$BUILD_DIR", "LwipApps"),
+            join(FRAMEWORK_DIR, "lib", "lwip", "src", "apps"),
+            lwip_apps_filter
+        )
+        if httpd_content:
+            # fs.c includes it through the HTTPD_FSDATA_FILE macro, which SCons' include scanner can't follow
+            env.Depends(lwip_apps[0].sources, httpd_content)
+        env.Prepend(LIBS=[lwip_apps])
+    deferred_builds.append(build_lwip_apps)
 
 
 def build_mbedtls():
@@ -934,15 +957,38 @@ def build_mbedtls():
 configure_printf_impl()
 use_freertos = str(board.get("build.picosdk.freertos", "no")).strip().lower() in ("yes", "true", "1", "on")
 async_context_impls = set()
+# libraries that need an own environment, built at the end, once all flags and defines are set
+deferred_builds = []
 build_freertos()
 build_cyw43_arch()
 build_async_context()
 build_mbedtls()
 
-# default false, only mentioned here:
-# PICO_CXX_ENABLE_EXCEPTIONS
-# PICO_CXX_ENABLE_RTTI
-# PICO_CXX_ENABLE_CXA_ATEXIT
+# C++ options, like pico_cxx_options with the CMake variables PICO_CXX_ENABLE_EXCEPTIONS, PICO_CXX_ENABLE_RTTI
+# and PICO_CXX_ENABLE_CXA_ATEXIT (all off by default), given as -D PICO_CXX_ENABLE_...=1 here.
+def cxx_option(name):
+    return get_define_value(name, "0") not in ("0", "")
+
+cxx_exceptions = cxx_option("PICO_CXX_ENABLE_EXCEPTIONS")
+cxx_off = []  # flags of _bare.py that an option turns off
+if cxx_exceptions:
+    cxx_off.append("-fno-exceptions")
+    # newlib-nano's libstdc++ / libsupc++ are built without exception support (a throw ends in std::terminate()):
+    # link the full newlib and libstdc++ instead, which is what a CMake build of the SDK always uses
+    env.Replace(LINKFLAGS=[f for f in env.get("LINKFLAGS", []) if f != "--specs=nano.specs"])
+    if is_riscv:
+        # the .eh_frame unwind data doesn't end up in the image (with CMake builds of the SDK too): a throw hangs
+        print("[WARN] C++ exceptions don't work on RISC-V with the Pico SDK (a throw hangs), only on Arm.")
+else:
+    env.Append(CXXFLAGS=["-fno-unwind-tables"])
+    if get_define_value("PICO_CXX_ENABLE_EXCEPTIONS") is None:
+        flags.append(("PICO_CXX_ENABLE_EXCEPTIONS", 0))
+if cxx_option("PICO_CXX_ENABLE_RTTI"):
+    cxx_off.append("-fno-rtti")
+if not cxx_option("PICO_CXX_ENABLE_CXA_ATEXIT"):
+    # static destructors aren't registered with __cxa_atexit (they never run on a device that doesn't exit)
+    env.Append(CXXFLAGS=["-fno-use-cxa-atexit"])
+env.Replace(CXXFLAGS=[f for f in env.get("CXXFLAGS", []) if f not in cxx_off])
 env.Append(CPPDEFINES=flags)
 
 
@@ -1288,8 +1334,8 @@ if is_rp2040 and mem_ops_impl == "pico":
 else:
     env.Append(CPPDEFINES=[("LIB_PICO_MEM_OPS", 1), ("LIB_PICO_MEM_OPS_COMPILER", 1)])
 
-# pico_cxx_options: plain malloc/free based operator new/delete (the builder already compiles C++ with
-# -fno-exceptions -fno-rtti), and pico_platform_common (linked by pico_platform)
+# pico_cxx_options: plain malloc/free based operator new/delete when C++ exceptions are off (see the C++ options
+# above), and pico_platform_common (linked by pico_platform)
 default_common_rp2_components.extend([
     ("pico_cxx_options", "-<*> +<new_delete.cpp>"),
     ("pico_platform_common", "+<*>"),
@@ -1448,3 +1494,6 @@ for component, src_filter in default_common_components:
         join(FRAMEWORK_DIR, "src", "common", component),
         src_filter
     )
+
+for build in deferred_builds:
+    build()

@@ -185,6 +185,10 @@ class RaspberrypiPlatform(PlatformBase):
                 self.packages["toolchain-riscv-rp2350"]["optional"] = False
                 self.packages["toolchain-riscv-rp2350"]["version"] = RaspberrypiPlatform.picosdk_toolchain_riscv[sys_type]
                 self.packages.pop("toolchain-gccarmnoneeabi", None)
+            elif "picosdk" in frameworks:
+                # Arm GNU Toolchain 14.2.Rel1, the default of the Pico SDK's VS Code extension. GCC 9.3.1 (the
+                # platform's default for Arduino-mbed) e.g. can't unwind C++ exceptions with the Pico SDK.
+                self.packages["toolchain-gccarmnoneeabi"]["version"] = "~1.140201.0"
             self.packages["tool-pioasm-rp2040-earlephilhower"]["optional"] = False
             self.packages["tool-pioasm-rp2040-earlephilhower"]["version"] = RaspberrypiPlatform.earle_pioasm[sys_type]
             # FreeRTOS kernel, only if the project enables it (board_build.picosdk.freertos = yes)

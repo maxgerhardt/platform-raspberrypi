@@ -32,6 +32,7 @@ jobs:
           - "examples/picosdk-usb-device-multi-cdc"
           - "examples/picosdk-usb-host-cdc-msc-hid"
           - "examples/picosdk-bt-classic-spp-streamer"
+          - "examples/picosdk-cpp-exceptions-rtti"
           - "examples/mbed-ce-hello-world"
     runs-on: ${{ matrix.os }}
     steps:
