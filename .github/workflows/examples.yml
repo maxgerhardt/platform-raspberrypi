@@ -62,6 +62,7 @@ jobs:
               examples/picosdk-psram
               examples/picosdk-usb-dual-hid-keyboard
               examples/picosdk-usb-dual-pio-usb-host
+              examples/picosdk-bt-pan-http-server
     name: build (${{ matrix.os }}, ${{ matrix.group.name }})
     runs-on: ${{ matrix.os }}
     steps:
