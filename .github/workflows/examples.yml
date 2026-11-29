@@ -41,6 +41,7 @@ jobs:
               examples/picosdk-cpp-exceptions-rtti
               examples/picosdk-ble-temp-sensor
               examples/picosdk-pioasm-blink
+              examples/picosdk-usb-msc-host-fatfs
           - name: picosdk-2
             cache: picosdk
             examples: >-
