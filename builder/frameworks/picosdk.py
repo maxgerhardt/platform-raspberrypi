@@ -626,13 +626,12 @@ def compile_gatt_files():
 
 def build_btstack():
     # opt-in Bluetooth: pico_btstack_ble (PIO_USE_BTSTACK_BLE) and/or pico_btstack_classic with the SBC codec
-    # (PIO_USE_BTSTACK_CLASSIC), with pico_btstack_cyw43, as in a CMake build. Also pico_btstack_mesh
-    # (PIO_USE_BTSTACK_MESH, includes BLE) and pico_btstack_bnep_lwip (PIO_USE_BTSTACK_BNEP_LWIP, includes
-    # Classic; lwIP is built too, see build_cyw43_arch()).
+    # (PIO_USE_BTSTACK_CLASSIC), with pico_btstack_cyw43, as in a CMake build. Also pico_btstack_bnep_lwip
+    # (PIO_USE_BTSTACK_BNEP_LWIP, includes Classic; lwIP is built too, see build_cyw43_arch()).
+    # (pico_btstack_mesh is not supported.)
     # The project has to provide a btstack_config.h, e.g. in its include/ folder.
-    use_mesh = "PIO_USE_BTSTACK_MESH" in cpp_defines
     use_bnep_lwip = "PIO_USE_BTSTACK_BNEP_LWIP" in cpp_defines
-    use_ble = "PIO_USE_BTSTACK_BLE" in cpp_defines or use_mesh
+    use_ble = "PIO_USE_BTSTACK_BLE" in cpp_defines
     use_classic = "PIO_USE_BTSTACK_CLASSIC" in cpp_defines or use_bnep_lwip
     btstack_dir = join(FRAMEWORK_DIR, "lib", "btstack")
     defines = [
@@ -644,8 +643,6 @@ def build_btstack():
         defines += [("ENABLE_BLE", 1), ("LIB_PICO_BTSTACK_BLE", 1)]
     if use_classic:
         defines += [("ENABLE_CLASSIC", 1), ("LIB_PICO_BTSTACK_CLASSIC", 1)]
-    if use_mesh:
-        defines += [("ENABLE_MESH", 1), ("LIB_PICO_BTSTACK_MESH", 1)]
     if use_bnep_lwip:
         defines += [("LIB_PICO_BTSTACK_BNEP_LWIP", 1)]
         env.Append(CPPPATH=[join(btstack_dir, "platform", "lwip")])
@@ -713,20 +710,10 @@ def build_btstack():
             "obex_srm_client", "pan", "pbap_client", "rfcomm", "sdp_client", "sdp_client_rfcomm", "sdp_server",
             "sdp_util", "spp_server")
     ]
-    # pico_btstack_mesh
-    mesh_src = ["src/mesh/gatt-service/mesh_provisioning_service_server.c",
-                "src/mesh/gatt-service/mesh_proxy_service_server.c"]
-    mesh_src += ["src/mesh/%s.c" % f for f in (
-        "adv_bearer", "beacon", "gatt_bearer", "mesh", "mesh_access", "mesh_configuration_client",
-        "mesh_configuration_server", "mesh_crypto", "mesh_foundation", "mesh_generic_default_transition_time_client",
-        "mesh_generic_default_transition_time_server", "mesh_generic_level_client", "mesh_generic_level_server",
-        "mesh_generic_on_off_client", "mesh_generic_on_off_server", "mesh_health_server", "mesh_iv_index_seq_number",
-        "mesh_keys", "mesh_lower_transport", "mesh_network", "mesh_node", "mesh_peer", "mesh_proxy",
-        "mesh_upper_transport", "mesh_virtual_addresses", "pb_adv", "pb_gatt", "provisioning", "provisioning_device",
-        "provisioning_provisioner")]
     # pico_btstack_bnep_lwip
     bnep_src = ["src/classic/bnep.c", "platform/lwip/bnep_lwip.c"]
-    src = base_src + (ble_src if use_ble else []) + (classic_src if use_classic else [])         + (mesh_src if use_mesh else []) + (bnep_src if use_bnep_lwip else [])
+    src = base_src + (ble_src if use_ble else []) + (classic_src if use_classic else []) \
+        + (bnep_src if use_bnep_lwip else [])
     if use_bnep_lwip:
         # BTstack's small DHCP server for lwIP (3rd-party/lwip/dhcp-server), which its PAN examples use (in CMake,
         # pico-examples compiles it into the example). A library: only linked if the program uses it.
@@ -862,11 +849,11 @@ def build_cyw43_arch():
         return
     # -D CYW43_LWIP=0 is what pico_cyw43_arch_none does: WiFi driver without lwIP (e.g. for BLE only)
     use_cyw43_lwip = get_define_value("CYW43_LWIP", "1") != "0"
-    # BTstack with BLE (PIO_USE_BTSTACK_BLE), Bluetooth Classic (PIO_USE_BTSTACK_CLASSIC), Mesh
-    # (PIO_USE_BTSTACK_MESH) and/or BNEP with lwIP (PIO_USE_BTSTACK_BNEP_LWIP)
+    # BTstack with BLE (PIO_USE_BTSTACK_BLE), Bluetooth Classic (PIO_USE_BTSTACK_CLASSIC) and/or BNEP with lwIP
+    # (PIO_USE_BTSTACK_BNEP_LWIP)
     use_bnep_lwip = "PIO_USE_BTSTACK_BNEP_LWIP" in cpp_defines
     use_btstack = any(f in cpp_defines for f in (
-        "PIO_USE_BTSTACK_BLE", "PIO_USE_BTSTACK_CLASSIC", "PIO_USE_BTSTACK_MESH", "PIO_USE_BTSTACK_BNEP_LWIP"))
+        "PIO_USE_BTSTACK_BLE", "PIO_USE_BTSTACK_CLASSIC", "PIO_USE_BTSTACK_BNEP_LWIP"))
     # lwIP for the WiFi driver, and/or for Bluetooth PAN (BNEP), also without WiFi (CYW43_LWIP=0, like
     # pico_btstack_bnep_lwip with pico_cyw43_arch_none / _threadsafe_background in CMake)
     use_lwip = use_cyw43_lwip or use_bnep_lwip
