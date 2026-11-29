@@ -1495,5 +1495,124 @@ for component, src_filter in default_common_components:
         src_filter
     )
 
+# ---- picotool post-processing, like picotool_postprocess_binary() and pico_add_uf2_output() in CMake ----
+#   board_build.picosdk.partition_table = <file>.json   pico_embed_pt_in_binary(): embed a partition table
+#   board_build.picosdk.hash = yes                      pico_hash_binary(): add a SHA-256 hash of the image
+#   board_build.picosdk.sign_key = <file>.pem           pico_sign_binary(): sign the image (secp256k1 key);
+#                                                       writes <program>.otp.json with the key's hash for the OTP
+#   board_build.picosdk.otp_file = <file>.json          pico_set_otp_key_output_file()
+#   board_build.picosdk.version = <major>.<minor>       pico_set_binary_version() (with rollback: in the seal)
+#   board_build.picosdk.rollback = <version> [<rows>]   rollback version (and OTP rows), needs a signed binary
+#   board_build.picosdk.clear_sram = yes                pico_load_map_clear_sram()
+#   board_build.picosdk.load_map = yes                  pico_ensure_load_map()
+#   board_build.picosdk.uf2_family = <family>           pico_set_uf2_family()
+#   board_build.picosdk.uf2_package_addr = <address>    pico_package_uf2_output()
+#   board_build.picosdk.allow_example_keys = yes        PICO_ALLOW_EXAMPLE_KEYS
+def picotool_postprocessing():
+    def opt(name, default=""):
+        return str(board.get("build.picosdk.%s" % name, default)).strip()
+
+    def yes(name):
+        return opt(name, "no").lower() in ("yes", "true", "1", "on")
+
+    def project_file(name):
+        value = opt(name)
+        if not value:
+            return ""
+        path = value if Path(value).is_absolute() else join(env.subst("$PROJECT_DIR"), value)
+        if not isfile(path):
+            sys.stderr.write("Error: board_build.picosdk.%s: file %s not found\n" % (name, path))
+            env.Exit(1)
+        return path
+
+    picotool = join(platform.get_package_dir("tool-picotool-rp2040-earlephilhower") or "", "picotool")
+    pt_file = project_file("partition_table")
+    sign_key = project_file("sign_key")
+    otp_file = opt("otp_file")
+    if otp_file and not Path(otp_file).is_absolute():
+        otp_file = join(env.subst("$PROJECT_DIR"), otp_file)
+    version, rollback = opt("version"), opt("rollback")
+    seal_args = []
+    if sign_key:
+        seal_args.append("--sign")
+        otp_file = otp_file or join(env.subst("$BUILD_DIR"), env.subst("${PROGNAME}.otp.json"))
+    if yes("hash"):
+        seal_args.append("--hash")
+    if yes("clear_sram"):
+        seal_args.append("--clear")
+    if version:
+        m = re.fullmatch(r"(\d+)(?:\.(\d+))?", version)
+        if not m:
+            sys.stderr.write("Error: board_build.picosdk.version must be <major>.<minor>, not %s\n" % version)
+            env.Exit(1)
+        major, minor = m.group(1), m.group(2) or "0"
+        if rollback:
+            seal_args += ["--major", major, "--minor", minor]
+        else:
+            # without a rollback version, the version just goes into crt0's image definition
+            env.Append(CPPDEFINES=[("PICO_CRT0_VERSION_MAJOR", major), ("PICO_CRT0_VERSION_MINOR", minor)])
+    if rollback:
+        seal_args += ["--rollback"] + rollback.split()
+    needs_seal = bool(seal_args) or yes("load_map")
+    uf2_family, uf2_package_addr = opt("uf2_family"), opt("uf2_package_addr")
+
+    if (pt_file or needs_seal or uf2_package_addr) and not is_rp2350:
+        sys.stderr.write("Error: partition tables, hashing, signing, versions and UF2 packaging need an RP2350\n")
+        env.Exit(1)
+    if rollback and not sign_key:
+        sys.stderr.write("Error: board_build.picosdk.rollback needs a signed binary (board_build.picosdk.sign_key)\n")
+        env.Exit(1)
+    if sign_key and not yes("allow_example_keys"):
+        # like picotool_check_default_keys(): refuse the SDK's well-known example key
+        example = join(FRAMEWORK_DIR, "tools", "example_keys", "private.pem")
+        if isfile(example) and Path(example).read_bytes().strip() == Path(sign_key).read_bytes().strip():
+            sys.stderr.write("Error: %s is the SDK's example signing key, which everybody has. Create your own "
+                             "(openssl ecparam -name secp256k1 -genkey -out private.pem), or set "
+                             "board_build.picosdk.allow_example_keys = yes for testing.\n" % sign_key)
+            env.Exit(1)
+
+    # The actions run on the ELF after linking; main.py adds them once the program's node exists (SCons drops post
+    # actions added to a node before its builder is set), in this order, and before the UF2 conversion.
+    elf = "$BUILD_DIR/${PROGNAME}.elf"
+    post_actions = []
+    if pt_file:
+        env.Depends(elf, pt_file)
+        post_actions.append(env.VerboseAction(
+            '"%s" partition create --quiet "%s" "$TARGET" "$TARGET"' % (picotool, pt_file),
+            "Embedding partition table %s" % Path(pt_file).name))
+    if needs_seal:
+        # the seal adds the end block itself
+        env.Append(CPPDEFINES=[("PICO_CRT0_INCLUDE_PICOBIN_END_BLOCK", 0), ("PICO_PICOTOOL_SEALED", 1)])
+        files = ['"%s"' % sign_key] if sign_key else []
+        if otp_file:
+            files.append('"%s"' % otp_file)
+        if sign_key:
+            env.Depends(elf, sign_key)
+        post_actions.append(env.VerboseAction(
+            '"%s" seal --quiet "$TARGET" "$TARGET" %s %s' % (picotool, " ".join(files), " ".join(seal_args)),
+            "Sealing %s(%s)" % ("$TARGET ", " ".join(a for a in seal_args if a.startswith("--")) or "load map")))
+
+    env.Replace(PICOSDK_POST_ACTIONS=post_actions)
+
+    # UF2 conversion options, used by main.py
+    uf2_flags = []
+    if uf2_package_addr:
+        uf2_flags += ["-o", uf2_package_addr]
+    if uf2_family:
+        uf2_flags += ["--family", uf2_family]
+    if is_rp2350:
+        # RP2350-E10 workaround for A2 chips, like CMake when PICO_RP2350_A2_SUPPORTED (default 1, board header)
+        header = Path(join(FRAMEWORK_DIR, "src", "boards", "include", "boards", rp2_board_header)).read_text(
+            errors="replace")
+        a2 = get_define_value("PICO_RP2350_A2_SUPPORTED")
+        if a2 is None:
+            m = re.search(r"pico_board_cmake_set(?:_default)?\(\s*PICO_RP2350_A2_SUPPORTED\s*,\s*(\w+)\s*\)", header)
+            a2 = m.group(1) if m else "1"
+        if a2 not in ("0", "OFF", "off", "false", "FALSE"):
+            uf2_flags.append("--abs-block")
+    env.Replace(PICOSDK_UF2_FLAGS=uf2_flags)
+
+picotool_postprocessing()
+
 for build in deferred_builds:
     build()
