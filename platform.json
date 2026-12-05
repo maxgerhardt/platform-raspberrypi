@@ -64,7 +64,7 @@
       "type": "framework",
       "optional": true,
       "owner": "earlephilhower",
-      "version": "https://github.com/earlephilhower/arduino-pico.git#50815827e7a552ef29cc84f25ae8abed4553ffcf"
+      "version": "https://github.com/earlephilhower/arduino-pico.git#5ff4b2e400956e0b637116f1c35b0efdccb6ece1"
     },
     "framework-picosdk": {
       "type": "framework",
